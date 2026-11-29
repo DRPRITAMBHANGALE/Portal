@@ -1075,7 +1075,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: one question, three exams"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: four choices out of one picture"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -3264,6 +3264,7 @@ async function handleSelfUpload(){
     const ranges=readSectionRanges("suSec",val("suExam"));
     SELF_UPLOAD_PARSED=parsePaperDoc(raw,defaults,W);
     SELF_UPLOAD_PARSED.forEach(q=>{ q.subject=subjectForNum(q.seq||q.num,ranges,q.subject); q.topic=q.subject; fixTimesSigns(q); });
+    await splitPictureOptions(SELF_UPLOAD_PARSED);   // choices printed as one picture, cut into four
     if(!SELF_UPLOAD_PARSED.length){ setMsg("suMsg",'No questions found. Check the file has numbered questions (e.g. "1.") with (a)(b)(c)(d) options, and an "Answer Keys" section.',"err"); return; }
     const ready=SELF_UPLOAD_PARSED.filter(q=>q.tier==="ready");
     const fixable=SELF_UPLOAD_PARSED.filter(q=>q.tier==="fixable");
@@ -3651,14 +3652,19 @@ function parseSelfUploadDoc(raw,defaults,W){
     let rest=[c.body,...c.paras].join("\n\n");
     let marks=findOptionMarks(rest);
     if(!marks){ const alt=splitLabelEqs(rest), am=findOptionMarks(alt); if(am){ rest=alt; marks=am; } }
-    const problems=[]; let text="",options=["","","",""];
+    const problems=[]; let text="",options=["","","",""]; let pictureOptions=false;
     if(!marks){
       text=cleanLines(rest);
       const sh=sharedFor(num)||(c.shared!=null&&sharedBlocks[c.shared]?sharedBlocks[c.shared].slice():null);
       if(sh){ options=sh; }                                  // options came from the group's Direction block
       else if(isAssertionReason(text)){ options=AR_OPTIONS.slice();
         problems.push("assertion–reason question — the four standard choices were filled in; check they match this paper's instructions"); }
-      else problems.push("couldn't find the options (a)(b)(c)(d) — may share options with a question group, or have picture-based options");
+      else{
+        problems.push("couldn't find the options (a)(b)(c)(d) — may share options with a question group, or have picture-based options");
+        /* no (a)(b)(c)(d) anywhere, but there is a picture — the choices are almost certainly
+           in it, so it is marked for the cutter to try once the file has been read */
+        if(/\[\[img:/.test(text)||/⟦F\d+⟧/.test(rest)) pictureOptions=true;
+      }
     }
     else{
       text=cleanLines(rest.slice(0,marks.aIdx));
@@ -3688,7 +3694,7 @@ function parseSelfUploadDoc(raw,defaults,W){
     if(!text || (correct==null && answerType!=="numeric")) tier="skip";
     else if(problems.length||(answerType==="numeric"&&numAnswer===null)) tier="fixable";
     else tier="ready";
-    out.push({num,text,options,correct,answerType,numAnswer,solution,problems,tier,...defaults});
+    out.push({num,text,options,correct,answerType,numAnswer,solution,problems,tier,pictureOptions,...defaults});
   });
   // Which numbered questions in the file never became a question? Almost always the file's own
   // numbering: the same number twice, or one that goes backwards.
@@ -3896,6 +3902,9 @@ async function bankUploadOne(x,meta){
     throw new Error("no questions found — check it has numbered questions with (a)(b)(c)(d) and an “Answer Keys” section");
   parsed.forEach(q=>{ q.exam=meta.exam; q.subject=meta.subject; q.cls=meta.cls; q.topic=chapter;
     fixTimesSigns(q); q.difficulty=gradeDifficulty(q); });
+  /* choices printed as one picture are cut into four before anything is stored */
+  const pics=await splitPictureOptions(parsed);
+  if(pics.cut||pics.labelled) parsed.pictureOptions=pics;
   const good=parsed.filter(q=>q.tier==="ready"), fixable=parsed.filter(q=>q.tier==="fixable");
   const r=await bankUploadImport(good,fixable,x.name);
   if(BK_FILES.length===1){ BANK_UP_PARSED=parsed; BANK_UP_FILE=x.name; bkRenderPreview(W,parsed,chapter); }
@@ -3911,6 +3920,7 @@ function bkRenderPreview(W,parsed,chapter){
       ${W?`${W.stats.equations-W.stats.eqFailed} of ${W.stats.equations} equations converted${roughNote(W)}${W.stats.figures?`, ${W.stats.figures} diagram${W.stats.figures===1?"":"s"} kept`:""}. `:""}Solutions found for ${withSol} of ${parsed.length}.
       <br>Levels worked out from the paper: ${(()=>{const d={};parsed.forEach(q=>d[q.difficulty]=(d[q.difficulty]||0)+1);
         return DIFFICULTIES.filter(k=>d[k]).map(k=>esc(k)+" "+d[k]).join(" \u00b7 ")||"\u2014";})()}. You can change any of them later.
+      ${parsed.pictureOptions?`<br>Choices printed as one picture: <b>${parsed.pictureOptions.cut}</b> cut into four and put on the buttons${parsed.pictureOptions.labelled?`, <b>${parsed.pictureOptions.labelled}</b> could not be cut — those show (a)–(d) and wait in the Review queue`:""}.`:""}
       ${(parsed.passedOver&&parsed.passedOver.length)?`<span style="color:var(--danger)">The file's own numbering passes over ${parsed.passedOver.length} question${parsed.passedOver.length===1?"":"s"} (${parsed.passedOver.join(", ")}).</span>`:""}
     </div>
     <div style="max-height:280px;overflow:auto;margin-top:8px;border:1px solid var(--line);border-radius:10px;padding:10px">`
@@ -3946,6 +3956,184 @@ async function bankUploadImport(good,fixable,fileName){
     refs.forEach(x=>{ (x.status==="live"?liveIds:pendingIds).push(x.ref.id); });
   }
   return {liveIds,pendingIds,uploadId};
+}
+
+/* ============================================================
+   PICTURE OPTIONS — four choices printed as one picture
+
+   In the NCERT Xtract books a question whose choices are structures, graphs or circuits prints
+   all four as a single picture: a 2×2 grid, or one row or one column of four. There is no
+   "(a)" anywhere in the text for the reader to find, so the four option slots come out empty
+   and a student sees four blank buttons.
+
+   What separates the four panels is white space — a band of pixels carrying no ink that runs
+   the whole way across the picture. That is what is looked for here, and nothing else: no
+   guessing at where a panel "ought" to be. Unless the bands divide the picture into exactly
+   four, it gives up and says so, because a wrongly cut choice is worse than an uncut one.
+   ============================================================ */
+const PIC_OPT_INK=160;          // 0–255: darker than this counts as ink
+const PIC_OPT_NOISE=0.004;      // a line this faint is a speck or a scanning artefact, not a panel
+const PIC_OPT_GUTTER=0.015;     // a gap must be this much of the picture before it is a divider
+
+/* The rows (or columns) that carry no ink, as {at,len} runs, ignoring the outer margins. */
+function blankRuns(profile,from,to,minLen,limit){
+  const runs=[]; let start=-1;
+  for(let i=from;i<=to;i++){
+    const blank=profile[i]<=limit;
+    if(blank&&start<0) start=i;
+    if((!blank||i===to)&&start>=0){
+      const end=(!blank?i-1:i), len=end-start+1;
+      if(start>from&&end<to&&len>=minLen) runs.push({at:start,len,mid:Math.round(start+len/2)});
+      start=-1;
+    }
+  }
+  return runs;
+}
+/* ink: one byte per pixel, 1 where there is ink. Returns four boxes in reading order, or null. */
+function segmentFourPanels(ink,w,h){
+  if(!w||!h||!ink||ink.length<w*h) return null;
+  const rowInk=new Int32Array(h), colInk=new Int32Array(w);
+  for(let y=0;y<h;y++){ const o=y*w;
+    for(let x=0;x<w;x++) if(ink[o+x]){ rowInk[y]++; colInk[x]++; } }
+  const firstIdx=(a,n)=>{ for(let i=0;i<n;i++) if(a[i]>0) return i; return -1; };
+  const lastIdx=(a,n)=>{ for(let i=n-1;i>=0;i--) if(a[i]>0) return i; return -1; };
+  const y0=firstIdx(rowInk,h), y1=lastIdx(rowInk,h);
+  const x0=firstIdx(colInk,w), x1=lastIdx(colInk,w);
+  if(y0<0||x0<0||y1-y0<8||x1-x0<8) return null;              // nothing on it, or far too small
+  const boxH=y1-y0+1, boxW=x1-x0+1;
+  const hRuns=blankRuns(rowInk,y0,y1,Math.max(4,Math.round(boxH*PIC_OPT_GUTTER)),Math.round(boxW*PIC_OPT_NOISE));
+  const vRuns=blankRuns(colInk,x0,x1,Math.max(4,Math.round(boxW*PIC_OPT_GUTTER)),Math.round(boxH*PIC_OPT_NOISE));
+
+  /* Which gap is a divider, and which is just the space between a printed "(a)" and the
+     structure beside it? Two things together settle it. The dividers are the widest gaps there
+     are — and if a fourth gap is just as wide as the ones being cut on, the picture holds more
+     than four panels and which four to take is anybody's guess, so nothing is cut. Then each of
+     the four has to carry a real share of the ink, because four printed choices do. */
+  const sums=a=>{ const p=new Float64Array(a.length+1); for(let i=0;i<a.length;i++) p[i+1]=p[i]+a[i]; return p; };
+  const rowSum=sums(rowInk), colSum=sums(colInk);
+  const widest=(runs,n)=>{
+    if(runs.length<n) return null;
+    const take=runs.slice().sort((a,b)=>b.len-a.len).slice(0,n);
+    const least=Math.min(...take.map(r=>r.len));
+    if(runs.filter(r=>r.len>=least).length!==n) return null;   // a gap just as wide was left over
+    return take.sort((a,b)=>a.at-b.at);
+  };
+  const MIN_SHARE=0.08;                                      // a panel this faint is not a choice
+
+  const ideas=[];
+  const vOne=widest(vRuns,1), hOne=widest(hRuns,1);
+  if(vOne&&hOne){                                            // two rows of two
+    const vc=vOne[0], hc=hOne[0];
+    let q=[0,0,0,0], tot=0;
+    for(let y=y0;y<=y1;y++){ const o=y*w, b=y<hc.mid?0:2;
+      for(let x=x0;x<=x1;x++) if(ink[o+x]){ q[b+(x<vc.mid?0:1)]++; tot++; } }
+    const shares=q.map(n=>n/(tot||1));
+    if(Math.min(...shares)>=MIN_SHARE)
+      ideas.push({score:Math.min(...shares),
+        rows:[[y0,hc.mid-1],[hc.mid,y1]],cols:[[x0,vc.mid-1],[vc.mid,x1]]});
+  }
+  const strip=(runs,p,lo,hi,asRows)=>{
+    const c=widest(runs,3);
+    if(!c) return;
+    const edges=[lo,c[0].mid,c[1].mid,c[2].mid,hi+1];
+    const shares=[0,1,2,3].map(i=>(p[edges[i+1]]-p[edges[i]])/((p[hi+1]-p[lo])||1));
+    if(Math.min(...shares)<MIN_SHARE) return;
+    const cut=[0,1,2,3].map(i=>[edges[i],edges[i+1]-1]);
+    ideas.push(asRows?{score:Math.min(...shares),rows:cut,cols:[[x0,x1]]}
+                     :{score:Math.min(...shares),rows:[[y0,y1]],cols:cut});
+  };
+  strip(hRuns,rowSum,y0,y1,true);                            // four, one under the other
+  strip(vRuns,colSum,x0,x1,false);                           // four side by side
+  if(!ideas.length) return null;
+  const cuts=ideas.sort((a,b)=>b.score-a.score)[0];
+
+  /* each panel trimmed to its own ink, so no panel carries the next one's white space */
+  const out=[];
+  for(const [ra,rb] of cuts.rows) for(const [ca,cb] of cuts.cols){
+    let ty=-1,by=-1,lx=-1,rx=-1,n=0;
+    for(let y=ra;y<=rb;y++){ const o=y*w;
+      for(let x=ca;x<=cb;x++) if(ink[o+x]){ n++;
+        if(ty<0) ty=y; by=y;
+        if(lx<0||x<lx) lx=x;
+        if(x>rx) rx=x; } }
+    if(n<20) return null;                                    // a panel with nothing on it
+    const pad=3;
+    out.push({x:Math.max(0,lx-pad),y:Math.max(0,ty-pad),
+      w:Math.min(w,rx+pad+1)-Math.max(0,lx-pad),h:Math.min(h,by+pad+1)-Math.max(0,ty-pad)});
+  }
+  return out.length===4?out:null;
+}
+/* Browser side: the picture is drawn once, read for ink, cut, and each panel written back out
+   as its own picture. Nothing leaves the browser. */
+function picOptInk(data,w,h){
+  const ink=new Uint8Array(w*h);
+  for(let i=0,p=0;i<ink.length;i++,p+=4){
+    const a=data[p+3];
+    if(a<40){ ink[i]=0; continue; }                          // see-through counts as paper
+    const lum=0.299*data[p]+0.587*data[p+1]+0.114*data[p+2];
+    ink[i]=lum<PIC_OPT_INK?1:0;
+  }
+  return ink;
+}
+function loadPic(dataUrl){
+  return new Promise((res,rej)=>{ const im=new Image();
+    im.onload=()=>res(im); im.onerror=()=>rej(new Error("the picture could not be opened"));
+    im.src=dataUrl; });
+}
+async function cutPictureIntoFour(dataUrl){
+  const im=await loadPic(dataUrl);
+  const w=im.naturalWidth||im.width, h=im.naturalHeight||im.height;
+  if(!w||!h) return null;
+  const c=document.createElement("canvas"); c.width=w; c.height=h;
+  const g=c.getContext("2d",{willReadFrequently:true});
+  g.fillStyle="#fff"; g.fillRect(0,0,w,h); g.drawImage(im,0,0);
+  const boxes=segmentFourPanels(picOptInk(g.getImageData(0,0,w,h).data,w,h),w,h);
+  if(!boxes) return null;
+  return boxes.map(b=>{
+    const p=document.createElement("canvas"); p.width=b.w; p.height=b.h;
+    const pg=p.getContext("2d");
+    pg.fillStyle="#fff"; pg.fillRect(0,0,b.w,b.h);
+    pg.drawImage(im,b.x,b.y,b.w,b.h,0,0,b.w,b.h);
+    return p.toDataURL("image/png");
+  });
+}
+/* The last picture in a question is the one holding the choices — anything before it is the
+   question's own diagram. */
+const PIC_TOKEN=/\[\[img:([^\]]+)\]\]/g;
+function lastPictureIn(text){
+  const all=[...String(text||"").matchAll(PIC_TOKEN)];
+  return all.length?all[all.length-1]:null;
+}
+function picOptNote(){ return "the four choices were printed as one picture \u2014 check each one landed in the right place"; }
+/* Run over the questions of one file, after they are parsed and before they are stored. */
+async function splitPictureOptions(parsed){
+  let cut=0, labelled=0;
+  for(const q of parsed){
+    if(!q||!q.pictureOptions) continue;
+    const m=lastPictureIn(q.text);
+    let panels=null;
+    if(m){ try{ panels=await cutPictureIntoFour(m[1]); }catch(e){ console.warn("picture options:",e); } }
+    const drop=p=>{ for(let k=q.problems.length-1;k>=0;k--) if(p.test(q.problems[k])) q.problems.splice(k,1); };
+    if(panels){
+      q.options=panels.map(d=>"[[img:"+d+"]]");
+      q.text=(q.text.slice(0,m.index)+q.text.slice(m.index+m[0].length))
+        .replace(/[ \t]+/g," ").replace(/ *\n+ */g,"\n").trim();
+      drop(/couldn't find the options/);
+      q.problems.push(picOptNote());
+      q.pictureOptionsCut=true; cut++;
+    }else{
+      /* Not cut. The choices stay in the picture and the buttons carry their printed letters,
+         so the question can at least be answered while it waits to be looked at. */
+      q.options=["(a)","(b)","(c)","(d)"];
+      drop(/couldn't find the options/);
+      q.problems.push("the four choices are inside the picture and could not be cut apart \u2014 the buttons show (a)\u2013(d); a student reads the picture and picks the letter");
+      labelled++;
+    }
+    if(!q.text) q.problems.push("no question text found");
+    q.tier=(!q.text||(q.correct==null&&q.answerType!=="numeric"))?"skip"
+      :(q.problems.length?"fixable":"ready");
+  }
+  return {cut,labelled};
 }
 
 /* ---------- Build a test out of what is stored ---------- */
