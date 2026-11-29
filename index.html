@@ -1075,7 +1075,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: four choices out of one picture"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: snip it and paste it"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -4675,11 +4675,17 @@ function imgPickerHTML(fieldId,what){
   return `<div class="row" style="gap:8px;align-items:center;margin:4px 0 2px;flex-wrap:wrap">
     <label class="btn ghost sm" style="margin:0;cursor:pointer">🖼 Add picture${what?" to "+what:""}
       <input type="file" accept="image/png,image/jpeg" style="display:none" onchange="addPicToField(this,'${fieldId}')"/></label>
-    <span class="muted" style="font-size:12px">PNG or JPG — diagrams, graphs</span>
+    <span class="muted" style="font-size:12px">— or click in the box above and <b>paste a screen clip</b> (Win+Shift+S, then Ctrl+V). Dropping a picture on the box works too.</span>
     <span id="${fieldId}Pics"></span></div>`;
 }
 async function addPicToField(input,fieldId){
-  const f=input.files&&input.files[0]; if(!f) return;
+  const f=input.files&&input.files[0];
+  if(f) await addPicFileToField(f,fieldId);
+  input.value="";
+}
+/* Browsing for a file, pasting a screen clip and dropping a picture all end up here. */
+async function addPicFileToField(f,fieldId){
+  if(!f) return;
   const box=el(fieldId+"Pics"); if(box) box.innerHTML=`<span class="muted" style="font-size:12px">Adding…</span>`;
   try{
     const dataUrl=await new Promise((res,rej)=>{ const fr=new FileReader(); fr.onload=()=>res(fr.result); fr.onerror=()=>rej(new Error("Could not read that file.")); fr.readAsDataURL(f); });
@@ -4688,7 +4694,39 @@ async function addPicToField(input,fieldId){
     const fld=el(fieldId); fld.value=(fld.value.trim()+" [[img:"+small+"]]").trim();
     renderFieldPics(fieldId);
   }catch(e){ if(box) box.innerHTML=`<span style="color:var(--danger);font-size:12px">${esc(errMsg(e))}</span>`; }
-  input.value="";
+}
+/* The picture on the clipboard, or the one being dragged — if there is one at all. */
+function pictureFrom(dt){
+  if(!dt) return null;
+  const items=dt.items?[...dt.items]:[];
+  for(const it of items)
+    if(it.kind==="file"&&/^image\//.test(it.type||"")){ const f=it.getAsFile(); if(f) return f; }
+  const files=dt.files?[...dt.files]:[];
+  for(const f of files) if(/^image\//.test(f.type||"")) return f;
+  return null;
+}
+/* Snip the screen (Win+Shift+S on Windows, Cmd+Shift+4 then Ctrl on a Mac), click in the box
+   and press Ctrl+V — no saving the file and no browsing for it. Dragging a picture onto the
+   box does the same. Pasting ordinary text is left exactly as it was. */
+function wireFieldPaste(fieldId){
+  const fld=el(fieldId);
+  if(!fld||fld.picPasteWired) return;
+  fld.picPasteWired=true;
+  fld.addEventListener("paste",e=>{
+    const f=pictureFrom(e.clipboardData);
+    if(!f) return;                                  // ordinary text — let it paste as usual
+    e.preventDefault();
+    addPicFileToField(f,fieldId);
+  });
+  const lift=on=>{ fld.style.outline=on?"2px dashed var(--brand)":""; fld.style.outlineOffset=on?"2px":""; };
+  fld.addEventListener("dragover",e=>{ if(pictureFrom(e.dataTransfer)||((e.dataTransfer||{}).types||[]).includes("Files")){ e.preventDefault(); lift(true); } });
+  fld.addEventListener("dragleave",()=>lift(false));
+  fld.addEventListener("drop",e=>{
+    const f=pictureFrom(e.dataTransfer); lift(false);
+    if(!f) return;
+    e.preventDefault();
+    addPicFileToField(f,fieldId);
+  });
 }
 function renderFieldPics(fieldId){
   const box=el(fieldId+"Pics"), fld=el(fieldId); if(!box||!fld) return;
@@ -4703,7 +4741,7 @@ function removePicFromField(fieldId,idx){
   fld.value=fld.value.replace(pics[idx],"").replace(/\s{2,}/g," ").trim();
   renderFieldPics(fieldId);
 }
-function initFieldPics(ids){ ids.forEach(renderFieldPics); }
+function initFieldPics(ids){ ids.forEach(id=>{ renderFieldPics(id); wireFieldPaste(id); }); }
 async function editReviewQ(id){
   const x=(await db.collection("questions").doc(id).get()).data();
   modal(`<h2>Edit question</h2>
@@ -4725,7 +4763,7 @@ async function editReviewQ(id){
     <div class="row end" style="margin-top:14px"><button class="btn ghost" onclick="closeModal()">Cancel</button>
       <button class="btn" onclick="saveEditQ('${id}')">Save &amp; approve</button></div>`);
   eFillSubjects(x.subject);
-  initFieldPics(["eText","eOpt0","eOpt1","eOpt2","eOpt3","eSol"]);
+  initFieldPics(["eText","eOpt0","eOpt1","eOpt2","eOpt3","eOpt4","eSol"]);
 }
 function eFillSubjects(preselect){
   fillSubjects("eExam","eSubject",false);
