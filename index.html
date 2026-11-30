@@ -1122,7 +1122,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: reject them together"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: where one set ends"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -3500,11 +3500,59 @@ function looksLikeSectionHeading(p){
    further down the file. Read as a single paper, the last key block quietly overwrites the first,
    and every question after the first restart is lost. So the file is cut into one small
    self-contained paper per exercise, and each is read entirely on its own. */
+/* Longer than any real question or choice: a sure sign the numbering ran on. */
+const RUNON_OPT=700, RUNON_TEXT=3000;
 const EX_HEAD=/^[ \t]*(?:exercise|part|set)[ \t]*[-\u2013\u2014:.]?[ \t]*(\d{1,2})\b[^\n]{0,90}$/gim;
+/* Not every book numbers its sets. Several head the second one with words — "COMPETITIVE
+   EXAMS", "PREVIOUS YEARS' QUESTIONS", "NCERT EXEMPLAR" — and then start again at question 1.
+   Unless that heading is recognised as the start of a new set, question 1 of it is not a new
+   question at all (the numbering has gone backwards), so it is swallowed into whatever came
+   last — which is how fifty questions ended up inside one question's option D. */
+const EX_WORD_HEAD=/^[ \t]*((?:competitive[ \t]*exams?|previous[ \t]*years?[\u2019']?[ \t]*(?:questions?|mcqs?)?|past[ \t]*years?[\u2019']?[ \t]*(?:questions?|mcqs?)?|ncert[ \t]*exemplar|exemplar[ \t]*problems?|assertion[ \t]*(?:&|and)[ \t]*reason|archives?)[^\n]{0,60})[ \t]*$/gim;
 function exerciseBlocks(text){
-  const out=[]; let m; EX_HEAD.lastIndex=0;
-  while((m=EX_HEAD.exec(text))) out.push({num:parseInt(m[1]),label:m[0].trim(),at:m.index,from:m.index+m[0].length});
-  return out.map((x,i)=>({num:x.num,label:x.label,text:text.slice(x.from,i+1<out.length?out[i+1].at:text.length)}));
+  const marks=[]; let m;
+  EX_HEAD.lastIndex=0;
+  while((m=EX_HEAD.exec(text))) marks.push({num:parseInt(m[1]),label:m[0].trim(),at:m.index,from:m.index+m[0].length});
+  EX_WORD_HEAD.lastIndex=0;
+  while((m=EX_WORD_HEAD.exec(text))) marks.push({num:null,label:m[0].trim(),at:m.index,from:m.index+m[0].length});
+  marks.sort((a,b)=>a.at-b.at);
+  /* A heading in words only starts a new set if the numbering really begins again under it.
+     These books also use such words as sub-titles INSIDE an exercise — "NCERT Exemplar
+     Questions" sitting under "Exercise 2: NCERT Exemplar", "Assertion & Reason Questions" in
+     the middle of Exercise 3 — where the numbering carries straight on. Splitting there would
+     tear an exercise in half and pair it with the wrong answer key, so three things are asked
+     of a worded heading: a question 1 soon after it, a number above 1 before it, and room
+     between it and the heading before it. */
+  const restartsUnder=at=>{
+    const after=text.slice(at,at+400);
+    if(!/^[ \t]*1[ \t]*[.)][ \t]*\S/m.test(after)) return false;
+    const before=text.slice(0,at);
+    let m2, top=0; const nums=/^[ \t]*(\d{1,3})[ \t]*[.)][ \t]*\S/gm;
+    while((m2=nums.exec(before))) top=Math.max(top,parseInt(m2[1]));
+    return top>1;
+  };
+  const keep=[];
+  marks.forEach(x=>{
+    const prev=keep[keep.length-1];
+    if(prev&&x.at<prev.from) return;                       // one heading inside another
+    if(x.num==null){
+      if(prev&&x.at-prev.from<120) return;                 // a sub-title under the heading above
+      if(!restartsUnder(x.from)) return;                   // the numbering carries on: not a set
+    }
+    keep.push(x);
+  });
+  if(!keep.length) return [];
+  const out=[];
+  /* Whatever stands before the first heading is a set of its own — but only when it is a real
+     set of questions, not a title page or a line or two of preamble. */
+  const head=text.slice(0,keep[0].at);
+  const numbered=(head.match(/^[ \t]*\d{1,3}[ \t]*[.)][ \t]*\S/gm)||[]).length;
+  if(numbered>=3&&head.length>=300) out.push({num:null,label:"",text:head});
+  keep.forEach((x,i)=>out.push({num:x.num,label:x.label,
+    text:text.slice(x.from,i+1<keep.length?keep[i+1].at:text.length)}));
+  let n=0;
+  out.forEach(b=>{ n=(b.num!=null&&b.num>n)?b.num:n+1; b.num=n; });
+  return out;
 }
 /* Returns one little paper per exercise, or null when the file is an ordinary single paper. */
 function splitByExercise(raw){
@@ -3520,7 +3568,10 @@ function splitByExercise(raw){
   const P=exerciseBlocks(paper);
   if(P.length<2) return null;                               // one paper, read it whole as before
   const A=exerciseBlocks(ak), S=exerciseBlocks(sol);
-  if(A.length<P.length) return null;                        // a single continuous key — don't guess
+  /* The sets have to be told apart on the answer side too, or a later key would be read as the
+     first set's. One of the two is enough: some books print one long key list and split only
+     the solutions. */
+  if(A.length<P.length&&S.length<P.length) return null;
   const pick=(list,i,num)=>{ const byNum=list.filter(x=>x.num===num); return (byNum.length===1?byNum[0]:list[i])||null; };
   return P.map((p,i)=>{
     const a=pick(A,i,p.num), s=pick(S,i,p.num);
@@ -3565,6 +3616,10 @@ function parseSelfUploadDoc(raw,defaults,W){
   const answers={};
   const akRe=/(\d{1,3})\s*[.)]?\s*\(([^)]{1,12})\)/g; let m;
   while((m=akRe.exec(akText))) answers[parseInt(m[1])]=m[2].trim();
+  /* Some sets print no key list at all and put the answer at the head of each solution:
+     "1. Ans.: (b)". Read those too, for any question the key list did not cover. */
+  const solAns=/^[ \t]*(\d{1,3})[ \t]*[.)]?[ \t]*Ans(?:wer)?[ \t]*\.?[ \t]*:?[ \t]*\(([A-Ea-e])\)/gim;
+  while((m=solAns.exec(solText))){ const k=parseInt(m[1]); if(answers[k]==null) answers[k]=m[2].trim(); }
   // numerical-answer keys are often written without brackets — "23. 6", "24) -4", "25. Ans : 12.5"
   const akNum=/(\d{1,3})\s*[.):]\s*(?:ans\.?\s*:?\s*)?([-\u2212\u2013\u2014]?\d+(?:\.\d+)?(?:\s*\/\s*\d+)?)(?![\d.])/gi;
   while((m=akNum.exec(akText))){ const k=parseInt(m[1]); if(answers[k]==null) answers[k]=m[2].trim(); }
@@ -3836,6 +3891,13 @@ function parseSelfUploadDoc(raw,defaults,W){
         if(!marks) text=cleanLines(rest); options=["","","",""];
       } else problems.push(`answer key says "(${ansRaw})" — not an A/B/C/D/E option and not a number`); }
     if(!text) problems.push("no question text found");
+    /* A question or an option many times longer than any real one means the file's numbering
+       ran on and the next questions were read as part of this one. It is never right, so it is
+       held back for a person to look at rather than filed as if it were a question. */
+    options.forEach((o,i)=>{ const n=String(o||"").length;
+      if(n>RUNON_OPT) problems.push(`option ${optLetter(i)} is ${n} characters long — the file's numbering has run on and the questions after this one were read into it; check where this question really ends`); });
+    if(text.length>RUNON_TEXT)
+      problems.push(`the question is ${text.length} characters long — the file's numbering has run on and what follows was read into it`);
     text=fix(text,problems); options=options.map(o=>fix(o,problems));
     const solution=fix(solutions[num]||"",problems);
     let tier;
