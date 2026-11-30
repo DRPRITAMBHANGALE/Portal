@@ -1122,7 +1122,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: every real file name"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: reject them together"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -5205,10 +5205,59 @@ async function deleteDraft(id){
 /* ============================================================
    7. REVIEW QUEUE
    ============================================================ */
+/* Which questions in the queue are ticked. A queue of fifty is often fifty of the same kind of
+   problem \u2014 a book whose numerical answers were never printed, say \u2014 and throwing them out one
+   at a time is fifty confirmations. */
+let REV={sel:new Set(),ids:[]};
+function revTick(id,on){ if(on) REV.sel.add(id); else REV.sel.delete(id); revRenderTools(); }
+function revPickAll(on){
+  REV.sel=on?new Set(REV.ids):new Set();
+  REV.ids.forEach(id=>{ const c=el("rev-"+id); if(!c) return;
+    const b=c.querySelector?c.querySelector('input[type="checkbox"]'):null; if(b) b.checked=on; });
+  revRenderTools();
+}
+function revRenderTools(){
+  const box=el("revTools"); if(!box) return;
+  const n=REV.sel.size;
+  box.innerHTML=`<div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+      <b style="font-size:13px">${n?n+" picked":"Pick questions to reject together"}</b>
+      <button class="btn ghost sm" style="width:auto" onclick="revPickAll(true)">Pick all ${REV.ids.length} shown</button>
+      ${n?`<button class="btn ghost sm" style="width:auto" onclick="revPickAll(false)">Unpick all</button>`:""}
+      <div class="spacer" style="flex:1"></div>
+      <button class="btn danger sm" style="width:auto" ${n?"":"disabled"} onclick="revRejectPicked()">\u2715 Reject the ${n||""} picked</button>
+    </div><div class="msg" id="revMsg"></div>`;
+}
+/* Rejecting deletes, and there is no getting them back, so the word has to be typed. */
+async function revRejectPicked(){
+  const ids=[...REV.sel]; if(!ids.length) return;
+  const inDrafts=REV.rows.filter(r=>REV.sel.has(r.id)&&r.draftTestId).length;
+  const msg=ids.length+" question"+(ids.length===1?"":"s")+" will be thrown out of the Review queue and deleted."
+    +(inDrafts?"\n\n\u26a0 "+inDrafts+" of them "+(inDrafts===1?"belongs":"belong")+" to a draft paper and "
+      +(inDrafts===1?"was":"were")+" waiting to join it. That paper will be "+(inDrafts===1?"one question":"that many questions")+" shorter.":"")
+    +"\n\nThis cannot be undone.";
+  if(!await askTypedDelete("Reject "+ids.length+" question"+(ids.length===1?"":"s")+"?",msg)) return;
+  setMsg("revMsg","Rejecting\u2026","ok");
+  try{
+    const byId={}; REV.rows.forEach(r=>{ byId[r.id]=r; });
+    for(let i=0;i<ids.length;i+=400){
+      const chunk=ids.slice(i,i+400), batch=db.batch();
+      chunk.forEach(id=>batch.delete(db.collection("questions").doc(id)));
+      await batch.commit();
+      await syncDraftPapers(chunk.map(id=>({id,draftTestId:(byId[id]||{}).draftTestId})),false);
+      chunk.forEach(id=>{ const c=el("rev-"+id); if(c&&c.remove) c.remove(); });
+      setMsg("revMsg","Rejecting\u2026 "+Math.min(i+400,ids.length)+" of "+ids.length,"ok");
+    }
+    REV.sel=new Set();
+    setMsg("revMsg","\u2713 "+ids.length+" question"+(ids.length===1?"":"s")+" rejected.","ok");
+    loadReview();
+  }catch(e){ setMsg("revMsg",errMsg(e),"err"); }
+}
 async function pageReview(){
   setView(`<h1 class="page-title">Review queue</h1>
     <p class="page-sub">AI &amp; pending questions. Nothing here is visible to students until you approve it.</p>
+    <div id="revTools"></div>
     <div id="revList" class="muted">Loading…</div>`);
+  REV={sel:new Set(),ids:[],rows:[]};
   loadReview();
 }
 async function loadReview(){
@@ -5216,7 +5265,12 @@ async function loadReview(){
     const snap=ME.role==="admin"
       ? await db.collection("questions").where("status","==","pending").where("centreId","==",ME.centreId).limit(50).get()
       : await db.collection("questions").where("status","==","pending").orderBy("createdAt","desc").limit(50).get();
-    if(snap.empty){ el("revList").innerHTML=`<div class="card">${emptyState("Queue is clear","No drafts waiting for approval. 🎉")}</div>`; return; }
+    REV.ids=snap.docs.map(d=>d.id);
+    REV.rows=snap.docs.map(d=>({id:d.id,draftTestId:d.data().draftTestId||null}));
+    REV.sel=new Set([...REV.sel].filter(id=>REV.ids.indexOf(id)>=0));   // gone from the queue, gone from the pick
+    revRenderTools();
+    if(snap.empty){ el("revList").innerHTML=`<div class="card">${emptyState("Queue is clear","No drafts waiting for approval. 🎉")}</div>`;
+      if(el("revTools")) el("revTools").innerHTML=""; return; }
     el("revList").innerHTML=`<div class="bar"><div class="muted grow">${snap.size} draft${snap.size===1?"":"s"} waiting${snap.size>=50?"+ (showing first 50)":""}.</div>
         <button class="btn" onclick="approveAll()">✓ Approve all</button></div>`
       +snap.docs.map(d=>reviewCard(d.id,d.data())).join("");
@@ -5246,7 +5300,11 @@ async function approveAll(){
 }
 function reviewCard(id,x){
   return `<div class="card" style="margin-bottom:14px" id="rev-${id}">
-    <div>${examTag(x.exam)} ${subjTag(x.subject)} ${tag(x.topic||"—")} ${tag("Class "+x.class)} ${tag(x.difficulty)} ${x.year?tag("Year "+x.year):""} ${x.numerical?tag("Numerical"):""} ${x.source==="ai"?'<span class="tag pending">✦ AI draft</span>':''} ${x.qNum?`<span class="tag">Q${x.qNum}${x.uploadName?" · "+esc(x.uploadName):""}</span>`:''} ${x.draftTestId?'<span class="tag pending">📝 joins its draft paper when approved</span>':''}</div>
+    <div class="row" style="gap:10px;align-items:flex-start;margin-bottom:6px">
+      <input type="checkbox" style="width:auto;flex:none;margin-top:3px" ${REV.sel.has(id)?"checked":""}
+        onchange="revTick('${id}',this.checked)" title="Pick this question"/>
+      <div style="flex:1;min-width:0">${examTag(x.exam)} ${subjTag(x.subject)} ${tag(x.topic||"—")} ${tag("Class "+x.class)} ${tag(x.difficulty)} ${x.year?tag("Year "+x.year):""} ${x.numerical?tag("Numerical"):""} ${x.source==="ai"?'<span class="tag pending">✦ AI draft</span>':''} ${x.qNum?`<span class="tag">Q${x.qNum}${x.uploadName?" · "+esc(x.uploadName):""}</span>`:''} ${x.draftTestId?'<span class="tag pending">📝 joins its draft paper when approved</span>':''}</div>
+    </div>
     <p class="q-text" style="font-size:16px;margin:12px 0">${fmtMath(x.text,x.subject)}</p>
     <div>${isNumericQ(x)?((x.numAnswer===null||x.numAnswer===undefined)
         ?`<div class="opt" style="cursor:default;padding:9px 13px;display:block;border-color:var(--danger)">Numerical answer: <b>not set</b> <span class="muted" style="font-size:12px">— click Edit and type the correct number</span></div>`
