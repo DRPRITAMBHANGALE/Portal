@@ -105,8 +105,10 @@ main.content{flex:1;padding:28px 30px;min-width:0}
 .grid{display:grid;gap:16px}
 .cols-3{grid-template-columns:repeat(3,minmax(0,1fr))}
 .cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.cols-4{grid-template-columns:repeat(4,minmax(0,1fr))}
 .grid>*{min-width:0}
-@media(max-width:900px){.cols-3,.cols-2{grid-template-columns:1fr}.layout{flex-direction:column}nav.side{width:auto;display:flex;flex-wrap:wrap;min-height:0;border-right:none;border-bottom:1px solid var(--line)}}
+@media(max-width:900px){.cols-4{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .cols-3,.cols-2{grid-template-columns:1fr}.layout{flex-direction:column}nav.side{width:auto;display:flex;flex-wrap:wrap;min-height:0;border-right:none;border-bottom:1px solid var(--line)}}
 .card{background:var(--paper-2);border:1px solid var(--line);border-radius:var(--radius);padding:20px;box-shadow:var(--shadow)}
 .card h3{margin:0 0 4px;font-size:18px}
 .stat{font-family:'Spectral';font-size:34px;font-weight:600;color:var(--accent);line-height:1}
@@ -552,6 +554,13 @@ function trimOptions(arr){
   return a;
 }
 function examSubjects(exam){const s=new Set();Object.values(EXAMS[exam].streams).forEach(a=>a.forEach(x=>s.add(x)));return [...s];}
+/* Whether a stored question's subject belongs in this exam's paper at all. Botany and Zoology
+   are let through for NEET because questions filed under them before still belong there. */
+function subjectFitsExam(exam){
+  const ok=new Set(examSubjects(exam)||[]);
+  if(exam==="NEET"){ ok.add("Botany"); ok.add("Zoology"); }
+  return s=>ok.has(s);
+}
 function examMarks(exam,subject){return (EXAMS[exam]&&EXAMS[exam].marks[subject])||1;}
 function examNeg(exam){return (EXAMS[exam]&&EXAMS[exam].negative)||0;}
 function streamsFor(exam){return Object.keys(EXAMS[exam].streams);}
@@ -1094,7 +1103,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: the page number stays in the book"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: chapter, merged or the whole thing"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -4216,7 +4225,19 @@ function sourceTag(q){
   if(s==="manual") return '<span class="tag">typed in</span>';
   return '<span class="tag">origin not recorded</span>';
 }
-let BT={sel:[],pool:[],shown:60,loaded:false,hidden:0,src:"file"};
+/* Three ways a paper gets set here. They differ only in which chapters it may draw on — the
+   marking is the exam's, as it always was. */
+const TEST_TYPES=[
+  {id:"chapter",label:"Chapter test",
+   note:"One chapter. Pick it below, then say how many questions you want."},
+  {id:"merged", label:"Merged chapters test",
+   note:"Several chapters together — tick the ones this paper should draw on."},
+  {id:"mock",   label:"Full mock test",
+   note:"The whole syllabus. The number from each subject is filled in to the exam's own pattern, and the duration with it — change either if you want."}
+];
+function testTypeNote(id){ const t=TEST_TYPES.find(x=>x.id===id); return t?t.note:""; }
+let BT={sel:[],pool:[],shown:60,loaded:false,hidden:0,src:"file",
+        type:"chapter",chaps:new Set(),chapList:[],mix:{}};
 function openBankTest(src){
   const P=poolInfo(src||"file");
   modal(`<h2>${P.icon} ${esc(P.buildTitle)}</h2>
@@ -4229,13 +4250,17 @@ function openBankTest(src){
       <div class="grid cols-3">
         <div><label>Exam <span class="muted" style="font-weight:400">\u2014 sets the marking</span></label>${examSelect("btExam")}</div>
         <div><label>Class</label><select id="btClass"><option value="11">Class 11</option><option value="12">Class 12</option><option value="both">Both 11 &amp; 12</option></select></div>
-        <div><label>Subject</label><select id="btSubject"></select></div>
+        <div><label>Kind of paper</label><select id="btType" onchange="btTypeChanged()">${TEST_TYPES.map(t=>`<option value="${t.id}">${esc(t.label)}</option>`).join("")}</select></div>
       </div>
+      <div class="muted" id="btTypeNote" style="font-size:12.5px;margin:-4px 0 8px"></div>
       <div class="grid cols-3">
-        <div><label>Chapter</label><select id="btChap" onchange="btRenderPool()"><option value="all">All chapters</option></select></div>
+        <div><label>Subject</label><select id="btSubject"></select></div>
+        <div id="btChapBox"><label>Chapter</label><select id="btChap" onchange="btRenderPool()"><option value="all">All chapters</option></select></div>
         <div><label>Difficulty</label><select id="btDiff" onchange="btRenderPool()"><option value="all">Any difficulty</option>${DIFFICULTIES.map(d=>`<option>${esc(d)}</option>`).join("")}</select></div>
-        <div><label>Search words</label><input id="btFind" placeholder="Keywords…" oninput="btRenderPool()"/></div>
       </div>
+      <div id="btChapMulti" style="display:none"></div>
+      <label>Search words</label><input id="btFind" placeholder="Keywords…" oninput="btRenderPool()"/>
+      <div id="btMix"></div>
       <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap;align-items:center">
         <button class="btn" id="btLoadBtn" style="width:auto" onclick="btLoadPool()">🔎 Show matching questions</button>
         <span class="muted" style="font-size:12.5px">— then add them one by one below, or take</span>
@@ -4274,8 +4299,11 @@ function openBankTest(src){
     <div class="row end" style="margin-top:16px;gap:8px"><button class="btn ghost" onclick="closeModal()">Cancel</button>
       <button class="btn ghost" id="btDraftBtn" onclick="btCreate(true)">📝 Keep as a draft</button>
       <button class="btn" id="btSaveBtn" onclick="btCreate(false)">Create &amp; schedule</button></div>`,true);
-  BT={sel:[],pool:[],shown:60,loaded:false,hidden:0,src:P.key};
+  BT={sel:[],pool:[],shown:60,loaded:false,hidden:0,src:P.key,
+      type:"chapter",chaps:new Set(),chapList:[],mix:{}};
   btExamChanged();
+  btTypeChanged();
+  { const ty=el("btType"); if(ty) ty.onchange=btTypeChanged; }
   el("btExam").onchange=btExamChanged;
   el("btClass").onchange=btLoadPool;
   el("btSubject").onchange=btLoadPool;
@@ -4284,15 +4312,113 @@ function openBankTest(src){
 function btSolModeChanged(){ solModeChanged("btSolMode","btSolAtRow","btSolAt","btEnd"); }
 function btExamChanged(){
   fillSubjects("btExam","btSubject",true);
-  BT.loaded=false; BT.pool=[];
-  btFillChaps(); btRenderPool(); updTitlePrev("bt");
+  BT.loaded=false; BT.pool=[]; BT.chaps=new Set();
+  BT.mix={};                                   // the subjects have changed; so has the mix
+  if(BT.type==="mock") btFillMockMix();
+  btFillChaps(); btRenderMix(); btRenderPool(); updTitlePrev("bt");
   btLoadPool();                      // so the chapter list shows what is really there
+}
+/* The exam's own pattern for a full paper — 45 Physics, 45 Chemistry, 90 Biology for NEET,
+   and so on. It is only a starting point; every number can be changed. */
+function btFillMockMix(){
+  const e=EXAMS[val("btExam")]; if(!e) return;
+  BT.mix={}; Object.keys(e.full||{}).forEach(s=>{ BT.mix[s]=e.full[s]; });
+  const dur=el("btDur"); if(dur&&e.fullDuration) dur.value=e.fullDuration;
+}
+function btTypeChanged(){
+  const box=el("btType");
+  BT.type=(box&&box.value)||BT.type||"chapter";
+  const note=el("btTypeNote"); if(note) note.textContent=testTypeNote(BT.type);
+  const one=el("btChapBox"), many=el("btChapMulti");
+  if(one) one.style.display=BT.type==="chapter"?"":"none";
+  if(many) many.style.display=BT.type==="merged"?"":"none";
+  if(BT.type==="mock"){ BT.chaps=new Set(); btFillMockMix(); }
+  if(BT.type!=="chapter"&&el("btChap")) el("btChap").value="all";
+  btFillChapMulti(); btRenderMix(); btRenderPool();
+}
+/* For a merged paper: every chapter that is really stored, with how many it holds. */
+function btFillChapMulti(){
+  const box=el("btChapMulti"); if(!box||BT.type!=="merged") return;
+  const subj=val("btSubject"), n={};
+  (BT.pool||[]).forEach(x=>{ if(x.topic&&(subj==="all"||x.subject===subj)) n[x.topic]=(n[x.topic]||0)+1; });
+  BT.chapList=Object.keys(n).sort((a,b)=>a.localeCompare(b));
+  [...BT.chaps].forEach(c=>{ if(BT.chapList.indexOf(c)<0) BT.chaps.delete(c); });
+  box.innerHTML=BT.chapList.length
+    ? `<label>Chapters this paper draws on <span class="muted" style="font-weight:400">— tick as many as you like</span></label>
+       <div style="max-height:160px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:8px">
+         ${BT.chapList.map((t,i)=>`<label style="display:flex;gap:8px;align-items:center;margin:0 0 4px;font-weight:400">
+           <input type="checkbox" style="width:auto;flex:none" ${BT.chaps.has(t)?"checked":""} onchange="btTickChap(${i},this.checked)"/>
+           ${esc(t)} <span class="muted">(${n[t]})</span></label>`).join("")}
+       </div>
+       <div class="row" style="gap:8px;margin:6px 0 0">
+         <button class="btn ghost sm" style="width:auto" onclick="btAllChaps(true)">Tick them all</button>
+         <button class="btn ghost sm" style="width:auto" onclick="btAllChaps(false)">Untick them all</button>
+         <span class="muted" style="font-size:12.5px">${BT.chaps.size?BT.chaps.size+" ticked":"none ticked — the paper may use any chapter"}</span>
+       </div>`
+    : `<p class="muted">Press “Show matching questions” to see which chapters are stored.</p>`;
+}
+function btTickChap(i,on){
+  const t=BT.chapList[i]; if(t==null) return;
+  if(on) BT.chaps.add(t); else BT.chaps.delete(t);
+  btFillChapMulti(); btRenderMix(); btRenderPool();
+}
+function btAllChaps(on){
+  BT.chaps=on?new Set(BT.chapList):new Set();
+  btFillChapMulti(); btRenderMix(); btRenderPool();
+}
+/* How many from each subject, and the button that draws exactly that. */
+function btRenderMix(){
+  const box=el("btMix"); if(!box) return;
+  const subs=examSubjects(val("btExam"))||[];
+  const have={};
+  if(BT.loaded) BT.pool.filter(btMatch).forEach(x=>{ have[x.subject]=(have[x.subject]||0)+1; });
+  const asked=subs.reduce((n,s)=>n+(parseInt(BT.mix[s])||0),0);
+  box.innerHTML=`<label style="margin-top:12px">How many questions from each subject</label>
+    <div class="grid cols-4">${subs.map(s=>`<div>
+      <label style="font-weight:400;margin-top:0">${esc(s)}${BT.loaded?` <span class="muted">— ${have[s]||0} to choose from</span>`:""}</label>
+      <input id="btCnt${esc(s)}" type="number" min="0" step="1" placeholder="0" value="${BT.mix[s]==null?"":esc(String(BT.mix[s]))}" oninput="btMixTyped('${esc(s)}',this.value)"/>
+      </div>`).join("")}</div>
+    <div class="row" style="gap:8px;margin-top:10px;align-items:center;flex-wrap:wrap">
+      <button class="btn" style="width:auto" ${asked?"":"disabled"} onclick="btDrawMix()">🎲 Draw ${asked?"these "+asked:"the"} question${asked===1?"":"s"}</button>
+      <span class="muted" style="font-size:12.5px">— taken at random from whatever matches above, and it <b>replaces</b> what is in the paper.</span>
+    </div>`;
+}
+function btMixTyped(subject,v){
+  const n=parseInt(v);
+  if(!v||isNaN(n)||n<=0) delete BT.mix[subject]; else BT.mix[subject]=n;
+  const asked=(examSubjects(val("btExam"))||[]).reduce((t,s)=>t+(parseInt(BT.mix[s])||0),0);
+  const b=el("btMix")&&el("btMix").querySelector("button");
+  if(b){ b.disabled=!asked; b.innerHTML=`🎲 Draw ${asked?"these "+asked:"the"} question${asked===1?"":"s"}`; }
+}
+/* The paper is set to exactly the mix asked for — no more, and as close to it as the database
+   allows. Where a subject is short, it says so rather than quietly making the paper smaller. */
+function btDrawMix(){
+  const subs=examSubjects(val("btExam"))||[];
+  const want={}; let asked=0;
+  subs.forEach(s=>{ const n=parseInt(BT.mix[s])||0; if(n>0){ want[s]=n; asked+=n; } });
+  if(!asked) return setMsg("btMsg","Type how many questions you want from each subject first.","err");
+  if(!BT.loaded) return setMsg("btMsg",'Press “Show matching questions” first, so there is something to draw from.',"err");
+  const pool=BT.pool.filter(btMatch);
+  const picked=[], short=[];
+  Object.keys(want).forEach(s=>{
+    const have=shuffle(pool.filter(x=>x.subject===s).slice());
+    if(have.length<want[s]) short.push(`${s}: asked for ${want[s]}, only ${have.length} stored`);
+    picked.push(...have.slice(0,want[s]));
+  });
+  if(!picked.length) return setMsg("btMsg","Nothing in the database matches those subjects and filters.","err");
+  BT.sel=picked;
+  btRenderSel(); btRenderPool();
+  setMsg("btMsg",`Drew ${picked.length} question${picked.length===1?"":"s"}`
+    +(picked.length===asked?"":` of the ${asked} asked for`)+"."
+    +(short.length?" "+short.join("; ")+".":"")
+    +" Shuffle them below, or add more by hand.",short.length?"warn":"ok");
 }
 /* Only the chapters actually in the database are offered — the ones whose files have been
    uploaded. The syllabus is not consulted here: a chapter with nothing stored under it would
    only be a dead end, and each one is shown with how many questions it holds. */
 function btFillChaps(){
   const box=el("btChap"); if(!box) return;
+  if(BT.type!=="chapter"){ box.value="all"; }
   const keep=box.value||"all";
   const subj=val("btSubject"), n={};
   (BT.pool||[]).forEach(x=>{ if(x.topic&&(subj==="all"||x.subject===subj)) n[x.topic]=(n[x.topic]||0)+1; });
@@ -4314,12 +4440,13 @@ async function btLoadPool(){
       if(classes.length===1) q=q.where("class","==",classes[0]);
       return q;
     },["text","correct","answerType","numAnswer","subject","topic","class","difficulty","numerical","year","exam","source"],4000);
-    const usable=rows.filter(x=>classes.includes(x.class)&&x.difficulty!==RETIRED_DIFF);
+    const fits=subjectFitsExam(exam);
+    const usable=rows.filter(x=>classes.includes(x.class)&&x.difficulty!==RETIRED_DIFF&&fits(x.subject));
     /* the same single line of separation as on the database screens */
     BT.pool=usable.filter(x=>poolOf(x)===(BT.src||"file"));
     BT.hidden=usable.length-BT.pool.length;
     BT.loaded=true; BT.shown=60;
-    btFillChaps(); btRenderPool();
+    btFillChaps(); btFillChapMulti(); btRenderMix(); btRenderPool();
   }catch(e){ el("btPool").innerHTML=errBox(e); }
   setBtn("btLoadBtn",false,"🔎 Show matching questions");
 }
@@ -4329,7 +4456,9 @@ function btAnsLabel(x){
 }
 function btMatch(x){
   const chap=val("btChap"), diff=val("btDiff"), f=(val("btFind")||"").trim().toLowerCase();
-  if(chap&&chap!=="all"&&(x.topic||"")!==chap) return false;
+  /* a chapter test takes one chapter, a merged paper takes the ticked ones, a mock takes the lot */
+  if(BT.type==="merged"){ if(BT.chaps.size&&!BT.chaps.has(x.topic||"")) return false; }
+  else if(BT.type!=="mock"&&chap&&chap!=="all"&&(x.topic||"")!==chap) return false;
   if(diff&&diff!=="all"&&(x.difficulty||"")!==diff) return false;
   if(f&&!((x.text||"")+" "+(x.topic||"")+" "+(x.subject||"")).toLowerCase().includes(f)) return false;
   return true;
@@ -4464,6 +4593,8 @@ async function btCreate(asDraft){
   setBtn(btnId,true,asDraft?"Saving…":"Building…");
   try{
     const base={title,exam,type:"bank",subjects,class:cls,builtFrom:BT.src||"file",
+      testType:BT.type||"chapter",
+      chapters:[...new Set(BT.sel.map(x=>x.topic).filter(Boolean))].slice(0,40),
       questionIds:ids,qOrder:ids.slice(),duration:parseInt(val("btDur"))||60,isPractice:false,
       createdBy:ME.uid,createdByRole:ME.role,createdAt:firebase.firestore.FieldValue.serverTimestamp()};
     if(asDraft){
