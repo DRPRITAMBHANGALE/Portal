@@ -806,12 +806,31 @@ function matchColumnsTable(s){
    Only a bracket that actually names the book is taken off. [X] and [Y] stand for compounds in
    the question itself and [R] labels the axis of a graph — those are the question, and they
    stay. */
-const SOURCE_REF=/[\[(][ \t]*(?:ref\.?[ \t]*)?ncert\b[^\][()\n]{0,70}[\])]/gi;
+/* The books write the reference several ways and all of them have to go:
+     [NCERT Page-106 / N-72]     the name inside the bracket
+     (NCERT Page 41)             the same, in round brackets
+     NCERT [Page \u201378/N \u2013 39]      the name in front of the bracket
+     [Page \u201378/N \u2013 39]            the bracket on its own, with no name at all
+     [N-236]                     just the note number
+     \u2026 as per NCERT              a mention trailing off the end
+   Everything else with a bracket in it is the question and is left exactly as it was. */
+const SOURCE_REFS=[
+  /[\[(][ \t]*(?:ref(?:er)?\.?[ \t]*(?:to[ \t]*)?)?ncert\b[^\][()\n]{0,70}[\])]/gi,
+  /\bncert\b[ \t]*[\[(][^\][()\n]{0,70}[\])]/gi,
+  /[\[(][ \t]*(?:page|pg)\b[^\][()\n]{0,60}[\])]/gi,
+  /\[[ \t]*N[ \t]*[-\u2013\u2014][ \t]*\d{1,4}[ \t]*\]/gi
+];
+/* A mention with nothing bracketed after it, trailing off the end of the question. Only at the
+   very end, so a sentence is never left with a hole in the middle of it. */
+const SOURCE_TAIL=/[ \t,;:\u2013\u2014-]*\b(?:as[ \t]per[ \t]|see[ \t]|ref(?:er)?\.?[ \t]*(?:to[ \t]*)?|from[ \t]|in[ \t])?ncert\b[^\n]{0,40}$/i;
 function dropSourceRefs(s){
   if(s==null) return "";
-  const t=String(s);
-  if(!/ncert/i.test(t)) return t;                       // nothing to do, and nothing touched
-  return t.replace(SOURCE_REF," ")
+  let t=String(s);
+  const looksLikeOne=/ncert/i.test(t)||/[\[(][ \t]*(?:page|pg)\b/i.test(t)||/\[[ \t]*N[ \t]*[-\u2013\u2014][ \t]*\d/i.test(t);
+  if(!looksLikeOne) return t;                           // nothing to do, and nothing touched
+  SOURCE_REFS.forEach(re=>{ t=t.replace(re," "); });
+  t=t.replace(SOURCE_TAIL,"");
+  return t
     .replace(/[ \t]{2,}/g," ")
     .replace(/[ \t]+([,.;:?!])/g,"$1")
     .replace(/[ \t]*\n[ \t]*(?:\n[ \t]*)+/g,"\n")   // a reference on a line of its own
@@ -1103,7 +1122,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: the numbers agree"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: levels worked out properly"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -1278,7 +1297,7 @@ function openAIGen(){
    Everything is read slim — a few lines per question, with the diagrams left behind — so a bank
    of several thousand can be looked through on a phone.
    ============================================================ */
-let QDB={rows:[],shown:80,loaded:false,sel:new Set(),pool:"file"};
+let QDB={rows:[],shown:80,loaded:false,sel:new Set(),pool:"file",regrade:null};
 function pageQuestionDatabase(pool){
   const P=poolInfo(pool||"file");
   setView(`<h1 class="page-title">${esc(P.title)}</h1>
@@ -1318,7 +1337,7 @@ function pageQuestionDatabase(pool){
     <div class="card"><h3 style="margin-top:0">The questions</h3>
       <div id="qdTools"></div><div class="msg" id="qdMsg"></div>
       <div id="qdList" class="muted">Loading…</div></div>`);
-  QDB={rows:[],shown:80,loaded:false,sel:new Set(),pool:P.key};
+  QDB={rows:[],shown:80,loaded:false,sel:new Set(),pool:P.key,regrade:null};
   qdbLoad();
 }
 async function qdbLoad(){
@@ -1442,8 +1461,67 @@ function qdbRenderFiles(){
       esc([...u.classes].join(", ")||"\u2014"),
       u.rows.length,
       `<div class="rowacts"><button class="btn ghost sm" onclick="qdbPrintUpload('${u.key}',true)">🖨 Print with answers &amp; solutions</button>
-        ${ME.role==="master"?`<button class="btn ghost sm danger" onclick="qdbDeleteFile('${u.key}')">\ud83d\uddd1 Delete this file</button>`:""}</div>`]));
+        ${ME.role==="master"?`<button class="btn ghost sm" onclick="qdbRegrade('${u.key}')">\u2696 Work out the levels again</button>
+        <button class="btn ghost sm danger" onclick="qdbDeleteFile('${u.key}')">\ud83d\uddd1 Delete this file</button>`:""}</div>`]));
 }
+/* ---- Working out the levels of a file already in the database ----
+   A file uploaded before the portal graded anything came in at one level for all of it, which
+   is why a paper could not be built with a mix. This reads the questions back, grades the
+   chapter the same way an upload is graded now, shows what would change, and only then writes
+   it. Nothing is touched until the change is on the screen and approved. */
+async function qdbRegrade(key){
+  if(ME.role!=="master") return;
+  const u=qdbUploads().find(x=>x.key===key); if(!u) return;
+  modal(`<h2>\u2696 Work out the levels again</h2>
+    <p class="muted">${esc(u.name)} \u2014 ${u.rows.length} question${u.rows.length===1?"":"s"}.
+    Every question in the chapter is weighed against the others in it: how much working its
+    solution carries, how many equations, whether the answer has to be calculated, and which
+    exercise it was printed under. <b>Nothing is saved until you press Apply.</b></p>
+    <div id="rgBody" class="muted">Reading them back\u2026</div>`);
+  try{
+    const q=key.indexOf("name:")===0
+      ? db.collection("questions").where("uploadName","==",u.name)
+      : db.collection("questions").where("uploadId","==",key);
+    const rows=await readSlim(q,["text","solution","answerType","numerical","blockLabel","block",
+      "year","difficulty","topic","subject"],6000);
+    if(!rows.length) throw new Error("none of this file's questions could be read back");
+    const was={}; rows.forEach(r=>{ was[r.difficulty||"\u2014"]=(was[r.difficulty||"\u2014"]||0)+1; });
+    rows.forEach(r=>{ r._was=r.difficulty||"\u2014"; if(r.numerical&&!r.answerType) r.answerType="numeric"; });
+    const now=gradeUpload(rows);
+    const changed=rows.filter(r=>r.difficulty!==r._was).length;
+    const noLabels=rows.every(r=>!r.blockLabel);
+    QDB.regrade={key,rows};
+    const levels=[...new Set([...Object.keys(was),...Object.keys(now)])]
+      .sort((a,b)=>DIFFICULTIES.indexOf(a)-DIFFICULTIES.indexOf(b));
+    el("rgBody").innerHTML=tableHTML(["Level","Now","After"],
+        levels.map(l=>[esc(l),was[l]||0,`<b>${now[l]||0}</b>`]))
+      +`<p class="muted" style="margin-top:10px">${changed} of ${rows.length} question${rows.length===1?"":"s"} would change level.</p>`
+      +(noLabels?`<div class="note">This file was uploaded before the portal kept each exercise's heading, so the strongest signal \u2014 whether a question came from the topic-wise exercise or the Skill Enhancer one \u2014 is not there to use. The levels below come from the questions themselves. <b>Uploading the file again would grade it better</b>: delete it from the row above and upload it fresh.</div>`:"")
+      +`<div class="msg" id="rgMsg"></div>
+        <div class="row end" style="gap:8px;margin-top:14px">
+          <button class="btn ghost" onclick="closeModal()">Cancel \u2014 change nothing</button>
+          <button class="btn" id="rgApply" onclick="qdbRegradeApply()">Apply to ${rows.length} question${rows.length===1?"":"s"}</button></div>`;
+  }catch(e){ el("rgBody").innerHTML=errBox(e); }
+}
+async function qdbRegradeApply(){
+  const r=QDB.regrade; if(!r||!r.rows||!r.rows.length) return;
+  const todo=r.rows.filter(x=>x.difficulty!==x._was);
+  if(!todo.length){ setMsg("rgMsg","Every question is already at the level it should be \u2014 nothing to change.","ok"); return; }
+  setBtn("rgApply",true,"Saving\u2026");
+  try{
+    for(let i=0;i<todo.length;i+=400){
+      const batch=db.batch();
+      todo.slice(i,i+400).forEach(x=>batch.update(db.collection("questions").doc(x.id),{difficulty:x.difficulty}));
+      await batch.commit();
+      setMsg("rgMsg","Saving\u2026 "+Math.min(i+400,todo.length)+" of "+todo.length,"ok");
+    }
+    QDB.regrade=null;
+    setMsg("rgMsg","\u2713 "+todo.length+" question"+(todo.length===1?"":"s")+" moved to a new level.","ok");
+    setBtn("rgApply",true,"\u2713 Done");
+    await qdbLoad();
+  }catch(e){ setMsg("rgMsg",errMsg(e),"err"); setBtn("rgApply",false,"Apply"); }
+}
+
 /* The whole file, printed back in its own order. The browser's print window offers
    "Save as PDF", which is how the PDF is kept. */
 async function qdbPrintUpload(key,withSol){
@@ -3811,20 +3889,96 @@ function fixTimesSigns(q){
   if(Array.isArray(q.options)) q.options=q.options.map(conv);
   return q;
 }
-function gradeDifficulty(q){
+/* ============================================================
+   HOW HARD IS A QUESTION
+
+   Everything used here can be seen in the file itself. Which exercise it came out of — the
+   books put their topic-wise questions first and their Skill Enhancer and Assertion-Reason
+   ones later, and say so in the heading. Whether the answer has to be worked out or picked.
+   How much algebra the printed solution carries, and how long the reasoning runs. A question
+   answered in one line with no working is a recall question; one whose solution runs half a
+   page through five equations is not.
+
+   The number below is not a difficulty on its own — it is how much work the question asks
+   for. The level comes from gradeUpload, which looks at the whole chapter at once.
+   ============================================================ */
+function questionWeight(q){
   const label=String(q&&q.blockLabel||"").toLowerCase();
   const text=String(q&&q.text||""), sol=String(q&&q.solution||"");
-  const eqs=((text.match(/\$/g)||[]).length+(sol.match(/\$/g)||[]).length)/2;
-  let score=0;
-  if(/skill\s*enhanc|advanced|hots|challeng/.test(label)) score+=2;
-  else if(/exemplar/.test(label)) score+=1;
-  if(/assertion|matching|statement/.test(label)) score+=1;
-  if(q&&q.answerType==="numeric") score+=1;
-  if(eqs>=3) score+=1;
-  if(sol.length>260) score+=1;
-  if(text.length>230) score+=1;
-  if(!eqs&&sol.length&&sol.length<70) score-=1;
-  return score<=0?"Easy-Moderate":(score===1?"Moderate":(score<=3?"Moderate-Difficult":"Difficult"));
+  const eqIn=s=>((String(s).match(/\$[^$]*\$/g)||[]).length);
+  const textEqs=eqIn(text), solEqs=eqIn(sol);
+  let w=0;
+
+  // which exercise the book printed it in — the clearest signal there is, when it is there
+  if(/skill\s*enhanc|advanced|hots|challeng|higher\s*order/.test(label)) w+=3;
+  else if(/past\s*year|previous\s*year|archive|pyq/.test(label)) w+=2.5;
+  else if(/assertion|matching|statement|reason|integer|numeric/.test(label)) w+=2;
+  else if(/exemplar/.test(label)) w+=1.5;
+
+  if(q&&q.answerType==="numeric") w+=1.5;          // it has to be calculated, not recognised
+
+  w+=Math.min(3,solEqs/3.5);                       // how much algebra the working carries
+  w+=Math.min(1.5,sol.length/420);                 // and how long the reasoning runs
+  w+=Math.min(1,textEqs/3);                        // a question with its own algebra in it
+  w+=Math.min(1,text.length/420);
+
+  // a solution that reasons in steps rather than stating a fact
+  const steps=(sol.match(/\b(hence|therefore|thus|substitut\w*|solving|from eq|we get|equating|differentiat\w*|integrat\w*|on simplif\w*)\b/gi)||[]).length;
+  w+=Math.min(1.5,steps*0.5);
+
+  // a question built out of several parts to be judged one by one
+  if(/\b(?:statement|assertion)\b/i.test(text)||/\bI+\s*[.)]/.test(text)) w+=0.5;
+  if(/match\s+(?:the\s+)?(?:column|list)/i.test(text)) w+=0.8;
+
+  // answered in a line, with nothing worked out: recall
+  if(!solEqs&&sol.length&&sol.length<70) w-=1;
+  if(!solEqs&&!sol.length) w-=0.5;                 // no working printed at all
+  if(/\b(?:name the|which one of the following is|the correct order|the formula of|is called)\b/i.test(text)
+     &&sol.length<120&&!solEqs) w-=0.5;
+
+  return Math.max(0,w);
+}
+/* A question printed under a past-year heading, or carrying a year, is filed as that rather
+   than given a level — it is a category of its own on the levels list. */
+function isPastYearQ(q){
+  const label=String(q&&q.blockLabel||"").toLowerCase();
+  return /past\s*year|previous\s*year|pyq|archive|year\s*wise/.test(label)||!!(q&&q.year);
+}
+/* ---- The levels, worked out for a whole chapter at once ----
+   A question's weight says how much work it asks for; where it sits among the others in the
+   same chapter says how hard it is FOR THAT CHAPTER. Both matter. On weight alone, a chapter
+   of steady questions comes out entirely Moderate, which is what was happening and what makes
+   a mixed paper impossible. On place alone, a quarter of an easy chapter would be called
+   Difficult, which would be a lie. So the cuts sit between the two. */
+const GRADE_ANCHORS=[1.1,2.1,3.5];                 // weights an average chapter cuts at
+function gradeCuts(weights){
+  const n=weights.length;
+  if(n<12) return GRADE_ANCHORS.slice();           // too few to say anything about their spread
+  const s=weights.slice().sort((a,b)=>a-b);
+  const at=p=>s[Math.min(n-1,Math.floor(p*n))];
+  const own=[at(0.25),at(0.55),at(0.82)];
+  const cut=own.map((v,i)=>0.45*v+0.55*GRADE_ANCHORS[i]);
+  for(let i=1;i<cut.length;i++) if(cut[i]<cut[i-1]+0.25) cut[i]=cut[i-1]+0.25;
+  return cut;
+}
+function levelFor(w,cut){
+  return w<cut[0]?"Easy-Moderate":(w<cut[1]?"Moderate":(w<cut[2]?"Moderate-Difficult":"Difficult"));
+}
+/* Grades every question of one upload together, and says what the spread came to. */
+function gradeUpload(list){
+  const qs=(list||[]).filter(Boolean);
+  const weights=qs.map(questionWeight);
+  const cut=gradeCuts(weights.filter((w,i)=>!isPastYearQ(qs[i])));
+  const spread={};
+  qs.forEach((q,i)=>{
+    q.difficulty=isPastYearQ(q)?"Previous Year":levelFor(weights[i],cut);
+    spread[q.difficulty]=(spread[q.difficulty]||0)+1;
+  });
+  return spread;
+}
+/* One question on its own, when there is no chapter to judge it against. */
+function gradeDifficulty(q){
+  return isPastYearQ(q)?"Previous Year":levelFor(questionWeight(q),GRADE_ANCHORS);
 }
 let BK_FILES=[], BANK_UP_PARSED=[], BANK_UP_FILE="", BANK_UP_DONE=false;
 function openBankUpload(){
@@ -3929,7 +4083,9 @@ async function bankUploadOne(x,meta){
   if(!parsed.length)
     throw new Error("no questions found — check it has numbered questions with (a)(b)(c)(d) and an “Answer Keys” section");
   parsed.forEach(q=>{ q.exam=meta.exam; q.subject=meta.subject; q.cls=meta.cls; q.topic=chapter;
-    fixTimesSigns(q); q.difficulty=gradeDifficulty(q); });
+    fixTimesSigns(q); });
+  /* the whole chapter graded together, so the levels spread across it rather than piling on one */
+  parsed.spread=gradeUpload(parsed);
   /* choices printed as one picture are cut into four before anything is stored */
   const pics=await splitPictureOptions(parsed);
   if(pics.cut||pics.labelled) parsed.pictureOptions=pics;
@@ -3946,7 +4102,7 @@ function bkRenderPreview(W,parsed,chapter){
   box.innerHTML=`<div class="muted" style="font-size:12.5px;margin-top:10px">
       Filed under <b>${esc(val("bkSubject"))} · ${esc(chapter)}</b>${parsed.exercises>1?` — read as <b>${parsed.exercises} exercises</b>, each with its own answer key and solutions`:""}.
       ${W?`${W.stats.equations-W.stats.eqFailed} of ${W.stats.equations} equations converted${roughNote(W)}${W.stats.figures?`, ${W.stats.figures} diagram${W.stats.figures===1?"":"s"} kept`:""}. `:""}Solutions found for ${withSol} of ${parsed.length}.
-      <br>Levels worked out from the paper: ${(()=>{const d={};parsed.forEach(q=>d[q.difficulty]=(d[q.difficulty]||0)+1);
+      <br>Levels worked out from the paper: ${(()=>{const d=parsed.spread||{};
         return DIFFICULTIES.filter(k=>d[k]).map(k=>esc(k)+" "+d[k]).join(" \u00b7 ")||"\u2014";})()}. You can change any of them later.
       ${parsed.pictureOptions?`<br>Choices printed as one picture: <b>${parsed.pictureOptions.cut}</b> cut into four and put on the buttons${parsed.pictureOptions.labelled?`, <b>${parsed.pictureOptions.labelled}</b> could not be cut — those show (a)–(d) and wait in the Review queue`:""}.`:""}
       ${(parsed.passedOver&&parsed.passedOver.length)?`<span style="color:var(--danger)">The file's own numbering passes over ${parsed.passedOver.length} question${parsed.passedOver.length===1?"":"s"} (${parsed.passedOver.join(", ")}).</span>`:""}
@@ -3976,7 +4132,7 @@ async function bankUploadImport(good,fixable,fileName){
         text:q.text,options:q.options,correct:q.correct,answerType:q.answerType||"mcq",
         numAnswer:(q.numAnswer===undefined?null:q.numAnswer),solution:q.solution,year:null,
         numerical:q.answerType==="numeric",status,source:"bankUpload",uploadId,uploadName:fileName||"",
-        qNum:q.num,seq:(q.seq||q.num),block:(q.block||null),
+        qNum:q.num,seq:(q.seq||q.num),block:(q.block||null),blockLabel:(q.blockLabel||null),
         createdBy:ME.uid,centreId:ME.role==="admin"?ME.centreId:"all",
         createdAt:firebase.firestore.FieldValue.serverTimestamp()});
     });
@@ -4184,7 +4340,7 @@ const Q_POOLS={
     what:"your uploaded chapters", what1:"from a chapter you uploaded into the bank",
     note:`These are the chapters you uploaded <b>to build up the question bank</b>, and nothing else. Questions that arrived with a test are on <b>Previous test questions</b>; AI ones are on <b>AI question database</b>. The three are never mixed.`,
     filesTitle:"Your uploaded files",
-    filesSub:"Each file exactly as it went in, in its own order. Open one to print it or save it as a PDF — useful for checking what the portal read against the Word file you started from.",
+    filesSub:"Each file exactly as it went in, in its own order. Open one to print it or save it as a PDF — useful for checking what the portal read against the Word file you started from. A file uploaded before the portal graded anything can have its levels worked out from the row below.",
     hint:"Press 📥 Upload into the database at the top of this screen.",
     build:"🗂 Generate from uploaded questions",
     buildTitle:"New test from your uploaded chapters",
