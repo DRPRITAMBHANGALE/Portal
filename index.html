@@ -789,9 +789,28 @@ function matchColumnsTable(s){
     .concat(pairs.map(pr=>`${cell(pr[0])}.~|~${cell(pr[1])}~|~(${cell(pr[2])})~|~${cell(pr[3])}`));
   return stem.trim()+"\n[[tbl:"+rows.join("~||~")+":tbl]]";
 }
+/* The books print where each question came from — "[NCERT Page-106 / N-72]", "[NCERT Page
+   N-236]" — and that belongs to the book, not to the paper. It is taken off what a student
+   sees and off what is printed, and left on the stored question, so nothing is lost: it is
+   still there in the question's own box on the Review and database screens.
+
+   Only a bracket that actually names the book is taken off. [X] and [Y] stand for compounds in
+   the question itself and [R] labels the axis of a graph — those are the question, and they
+   stay. */
+const SOURCE_REF=/[\[(][ \t]*(?:ref\.?[ \t]*)?ncert\b[^\][()\n]{0,70}[\])]/gi;
+function dropSourceRefs(s){
+  if(s==null) return "";
+  const t=String(s);
+  if(!/ncert/i.test(t)) return t;                       // nothing to do, and nothing touched
+  return t.replace(SOURCE_REF," ")
+    .replace(/[ \t]{2,}/g," ")
+    .replace(/[ \t]+([,.;:?!])/g,"$1")
+    .replace(/[ \t]*\n[ \t]*(?:\n[ \t]*)+/g,"\n")   // a reference on a line of its own
+    .replace(/^[ \t\n]+|[ \t\n]+$/g,"");
+}
 function fmtMath(s,subject){
   if(s==null) return "";
-  s=breakStatements(String(s));
+  s=breakStatements(dropSourceRefs(String(s)));
   s=matchColumnsTable(s);
   if(s.includes("[[tbl:")) return s.split(/(\[\[tbl:[\s\S]*?:tbl\]\])/).map(p=>{
     const m=p.match(/^\[\[tbl:([\s\S]*?):tbl\]\]$/);
@@ -800,7 +819,7 @@ function fmtMath(s,subject){
 }
 function fmtMathPlain(s,subject){
   if(s==null) return "";
-  s=String(s);
+  s=dropSourceRefs(String(s));      // also reached straight from a table cell
   if(s.includes("[[img:")) return s.split(QFIG_RE).map(p=>{ const m=p.match(/^\[\[img:(data:image\/(?:png|jpeg|gif);base64,[A-Za-z0-9+\/=]+)\]\]$/);
     return m?`<img class="qfig" src="${m[1]}" alt="diagram" loading="lazy" decoding="async" onclick="openFig(this)" title="Tap to see it full screen"/>`:fmtMathCore(p,subject); }).join("");
   return fmtMathCore(s,subject);
@@ -1075,7 +1094,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: snip it and paste it"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: the page number stays in the book"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
