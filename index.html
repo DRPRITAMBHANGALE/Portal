@@ -1103,7 +1103,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: chapter, merged or the whole thing"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: the numbers agree"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -4237,7 +4237,7 @@ const TEST_TYPES=[
 ];
 function testTypeNote(id){ const t=TEST_TYPES.find(x=>x.id===id); return t?t.note:""; }
 let BT={sel:[],pool:[],shown:60,loaded:false,hidden:0,src:"file",
-        type:"chapter",chaps:new Set(),chapList:[],mix:{}};
+        type:"chapter",chaps:new Set(),chapList:[],mix:{},diffs:new Set()};
 function openBankTest(src){
   const P=poolInfo(src||"file");
   modal(`<h2>${P.icon} ${esc(P.buildTitle)}</h2>
@@ -4253,12 +4253,12 @@ function openBankTest(src){
         <div><label>Kind of paper</label><select id="btType" onchange="btTypeChanged()">${TEST_TYPES.map(t=>`<option value="${t.id}">${esc(t.label)}</option>`).join("")}</select></div>
       </div>
       <div class="muted" id="btTypeNote" style="font-size:12.5px;margin:-4px 0 8px"></div>
-      <div class="grid cols-3">
+      <div class="grid cols-2">
         <div><label>Subject</label><select id="btSubject"></select></div>
         <div id="btChapBox"><label>Chapter</label><select id="btChap" onchange="btRenderPool()"><option value="all">All chapters</option></select></div>
-        <div><label>Difficulty</label><select id="btDiff" onchange="btRenderPool()"><option value="all">Any difficulty</option>${DIFFICULTIES.map(d=>`<option>${esc(d)}</option>`).join("")}</select></div>
       </div>
       <div id="btChapMulti" style="display:none"></div>
+      <div id="btDiffBox"></div>
       <label>Search words</label><input id="btFind" placeholder="Keywords…" oninput="btRenderPool()"/>
       <div id="btMix"></div>
       <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap;align-items:center">
@@ -4300,7 +4300,7 @@ function openBankTest(src){
       <button class="btn ghost" id="btDraftBtn" onclick="btCreate(true)">📝 Keep as a draft</button>
       <button class="btn" id="btSaveBtn" onclick="btCreate(false)">Create &amp; schedule</button></div>`,true);
   BT={sel:[],pool:[],shown:60,loaded:false,hidden:0,src:P.key,
-      type:"chapter",chaps:new Set(),chapList:[],mix:{}};
+      type:"chapter",chaps:new Set(),chapList:[],mix:{},diffs:new Set()};
   btExamChanged();
   btTypeChanged();
   { const ty=el("btType"); if(ty) ty.onchange=btTypeChanged; }
@@ -4315,7 +4315,7 @@ function btExamChanged(){
   BT.loaded=false; BT.pool=[]; BT.chaps=new Set();
   BT.mix={};                                   // the subjects have changed; so has the mix
   if(BT.type==="mock") btFillMockMix();
-  btFillChaps(); btRenderMix(); btRenderPool(); updTitlePrev("bt");
+  btFillChaps(); btRenderDiffs(); btRenderMix(); btRenderPool(); updTitlePrev("bt");
   btLoadPool();                      // so the chapter list shows what is really there
 }
 /* The exam's own pattern for a full paper — 45 Physics, 45 Chemistry, 90 Biology for NEET,
@@ -4334,13 +4334,16 @@ function btTypeChanged(){
   if(many) many.style.display=BT.type==="merged"?"":"none";
   if(BT.type==="mock"){ BT.chaps=new Set(); btFillMockMix(); }
   if(BT.type!=="chapter"&&el("btChap")) el("btChap").value="all";
-  btFillChapMulti(); btRenderMix(); btRenderPool();
+  btFillChapMulti(); btRenderDiffs(); btRenderMix(); btRenderPool();
 }
 /* For a merged paper: every chapter that is really stored, with how many it holds. */
 function btFillChapMulti(){
   const box=el("btChapMulti"); if(!box||BT.type!=="merged") return;
   const subj=val("btSubject"), n={};
-  (BT.pool||[]).forEach(x=>{ if(x.topic&&(subj==="all"||x.subject===subj)) n[x.topic]=(n[x.topic]||0)+1; });
+  (BT.pool||[]).forEach(x=>{
+    if(!x.topic||(subj!=="all"&&x.subject!==subj)) return;
+    if(!btMatchNoChap(x)) return;                  // so a ticked level is felt here as well
+    n[x.topic]=(n[x.topic]||0)+1; });
   BT.chapList=Object.keys(n).sort((a,b)=>a.localeCompare(b));
   [...BT.chaps].forEach(c=>{ if(BT.chapList.indexOf(c)<0) BT.chaps.delete(c); });
   box.innerHTML=BT.chapList.length
@@ -4360,11 +4363,40 @@ function btFillChapMulti(){
 function btTickChap(i,on){
   const t=BT.chapList[i]; if(t==null) return;
   if(on) BT.chaps.add(t); else BT.chaps.delete(t);
-  btFillChapMulti(); btRenderMix(); btRenderPool();
+  btFillChapMulti(); btRenderDiffs(); btRenderMix(); btRenderPool();
 }
 function btAllChaps(on){
   BT.chaps=on?new Set(BT.chapList):new Set();
-  btFillChapMulti(); btRenderMix(); btRenderPool();
+  btFillChapMulti(); btRenderDiffs(); btRenderMix(); btRenderPool();
+}
+/* Any combination of levels. Ticking Moderate and Difficult takes both; ticking none takes
+   them all, so there is no "Any" to remember to put back. */
+function btRenderDiffs(){
+  const box=el("btDiffBox"); if(!box) return;
+  const n={};
+  if(BT.loaded) BT.pool.filter(btMatchNoDiff).forEach(x=>{ const d=x.difficulty||"—"; n[d]=(n[d]||0)+1; });
+  box.innerHTML=`<label style="margin-top:10px">Difficulty <span class="muted" style="font-weight:400">— tick as many as you like; with none ticked, any level will do</span></label>
+    <div class="row" style="gap:16px;flex-wrap:wrap;align-items:center;margin:2px 0 2px">
+      ${DIFFICULTIES.map((d,i)=>`<label style="display:flex;gap:6px;align-items:center;margin:0;font-weight:400;white-space:nowrap">
+        <input type="checkbox" style="width:auto;flex:none" ${BT.diffs.has(d)?"checked":""} onchange="btTickDiff(${i},this.checked)"/>
+        ${esc(d)}${BT.loaded?` <span class="muted">(${n[d]||0})</span>`:""}</label>`).join("")}
+      ${BT.diffs.size?`<a href="#" style="font-size:12.5px" onclick="btAllDiffs(false);return false">clear</a>`
+        :`<span class="muted" style="font-size:12.5px">any level</span>`}
+    </div>`;
+}
+function btDiffsChanged(){
+  btFillChaps(); btFillChapMulti();   // their counts depend on the levels now
+  btRenderDiffs(); btRenderMix(); btRenderPool();
+}
+function btTickDiff(i,on){
+  const d=DIFFICULTIES[i]; if(d==null) return;
+  if(on) BT.diffs.add(d); else BT.diffs.delete(d);
+  btDiffsChanged();
+}
+function btAllDiffs(on){ BT.diffs=on?new Set(DIFFICULTIES):new Set(); btDiffsChanged(); }
+function btSetDiffs(list){
+  BT.diffs=new Set((list||[]).filter(d=>DIFFICULTIES.includes(d)));
+  btDiffsChanged();
 }
 /* How many from each subject, and the button that draws exactly that. */
 function btRenderMix(){
@@ -4373,11 +4405,20 @@ function btRenderMix(){
   const have={};
   if(BT.loaded) BT.pool.filter(btMatch).forEach(x=>{ have[x.subject]=(have[x.subject]||0)+1; });
   const asked=subs.reduce((n,s)=>n+(parseInt(BT.mix[s])||0),0);
+  /* When the numbers look thin, it is nearly always a level left ticked from last time — so it
+     says so, with the number it would be without. */
+  let whyThin="";
+  if(BT.loaded&&BT.diffs.size){
+    const anyLevel={}; BT.pool.filter(btMatchNoDiff).forEach(x=>{ anyLevel[x.subject]=(anyLevel[x.subject]||0)+1; });
+    const held=subs.reduce((n,s)=>n+((anyLevel[s]||0)-(have[s]||0)),0);
+    if(held>0) whyThin=`<div class="muted" style="font-size:12.5px;margin-top:4px">${held} more would be there at any level — you have ticked
+      <b>${[...BT.diffs].map(esc).join(", ")}</b> under Difficulty. <a href="#" onclick="btAllDiffs(false);return false">Take the levels off</a></div>`;
+  }
   box.innerHTML=`<label style="margin-top:12px">How many questions from each subject</label>
     <div class="grid cols-4">${subs.map(s=>`<div>
       <label style="font-weight:400;margin-top:0">${esc(s)}${BT.loaded?` <span class="muted">— ${have[s]||0} to choose from</span>`:""}</label>
       <input id="btCnt${esc(s)}" type="number" min="0" step="1" placeholder="0" value="${BT.mix[s]==null?"":esc(String(BT.mix[s]))}" oninput="btMixTyped('${esc(s)}',this.value)"/>
-      </div>`).join("")}</div>
+      </div>`).join("")}</div>${whyThin}
     <div class="row" style="gap:8px;margin-top:10px;align-items:center;flex-wrap:wrap">
       <button class="btn" style="width:auto" ${asked?"":"disabled"} onclick="btDrawMix()">🎲 Draw ${asked?"these "+asked:"the"} question${asked===1?"":"s"}</button>
       <span class="muted" style="font-size:12.5px">— taken at random from whatever matches above, and it <b>replaces</b> what is in the paper.</span>
@@ -4421,9 +4462,13 @@ function btFillChaps(){
   if(BT.type!=="chapter"){ box.value="all"; }
   const keep=box.value||"all";
   const subj=val("btSubject"), n={};
-  (BT.pool||[]).forEach(x=>{ if(x.topic&&(subj==="all"||x.subject===subj)) n[x.topic]=(n[x.topic]||0)+1; });
+  let total=0;
+  (BT.pool||[]).forEach(x=>{
+    if(!x.topic||(subj!=="all"&&x.subject!==subj)) return;
+    if(!btMatchNoChap(x)) return;                  // the level and the words count here too
+    n[x.topic]=(n[x.topic]||0)+1; total++; });
   const list=Object.keys(n).sort((a,b)=>a.localeCompare(b));
-  box.innerHTML=`<option value="all">All chapters${BT.loaded?" ("+(BT.pool||[]).length+")":""}</option>`
+  box.innerHTML=`<option value="all">All chapters${BT.loaded?" ("+total+")":""}</option>`
     +list.map(t=>`<option value="${esc(t)}"${t===keep?" selected":""}>${esc(t)} (${n[t]})</option>`).join("");
   if(keep!=="all"&&!list.includes(keep)) box.value="all";
 }
@@ -4446,7 +4491,7 @@ async function btLoadPool(){
     BT.pool=usable.filter(x=>poolOf(x)===(BT.src||"file"));
     BT.hidden=usable.length-BT.pool.length;
     BT.loaded=true; BT.shown=60;
-    btFillChaps(); btFillChapMulti(); btRenderMix(); btRenderPool();
+    btFillChaps(); btFillChapMulti(); btRenderDiffs(); btRenderMix(); btRenderPool();
   }catch(e){ el("btPool").innerHTML=errBox(e); }
   setBtn("btLoadBtn",false,"🔎 Show matching questions");
 }
@@ -4454,15 +4499,30 @@ function btAnsLabel(x){
   if(x.answerType==="numeric"||x.numerical) return x.numAnswer==null?"—":esc(String(x.numAnswer))+" (typed)";
   return x.correct==null?"—":optLetter(x.correct);
 }
-function btMatch(x){
-  const chap=val("btChap"), diff=val("btDiff"), f=(val("btFind")||"").trim().toLowerCase();
-  /* a chapter test takes one chapter, a merged paper takes the ticked ones, a mock takes the lot */
-  if(BT.type==="merged"){ if(BT.chaps.size&&!BT.chaps.has(x.topic||"")) return false; }
-  else if(BT.type!=="mock"&&chap&&chap!=="all"&&(x.topic||"")!==chap) return false;
-  if(diff&&diff!=="all"&&(x.difficulty||"")!==diff) return false;
-  if(f&&!((x.text||"")+" "+(x.topic||"")+" "+(x.subject||"")).toLowerCase().includes(f)) return false;
-  return true;
+/* The filter in three parts, so a count can leave out its own part and still mean something.
+   A number beside a chapter must say how many of THAT chapter survive everything else; if it
+   counted the chapter filter too it would only ever say 0 for the chapters not chosen. The same
+   goes for the levels. Counting this way is what keeps every number on the screen agreeing:
+   tick Difficult and the chapter counts drop to the Difficult ones, so "Solutions (18)" and
+   "Chemistry — 18 to choose from" tell the same story. */
+function btWordMatch(x){
+  const f=(val("btFind")||"").trim().toLowerCase();
+  if(!f) return true;
+  return ((x.text||"")+" "+(x.topic||"")+" "+(x.subject||"")).toLowerCase().includes(f);
 }
+/* a chapter test takes one chapter, a merged paper takes the ticked ones, a mock takes the lot */
+function btChapMatch(x){
+  if(BT.type==="merged") return !BT.chaps.size||BT.chaps.has(x.topic||"");
+  if(BT.type==="mock") return true;
+  const chap=val("btChap");
+  return !chap||chap==="all"||(x.topic||"")===chap;
+}
+/* Any combination of levels. Nothing ticked means take them at any level — the same as the
+   old "Any difficulty", without having to say so. */
+function btDiffMatch(x){ return !BT.diffs.size||BT.diffs.has(x.difficulty||""); }
+function btMatch(x){ return btWordMatch(x)&&btChapMatch(x)&&btDiffMatch(x); }
+function btMatchNoDiff(x){ return btWordMatch(x)&&btChapMatch(x); }   // for the count beside each level
+function btMatchNoChap(x){ return btWordMatch(x)&&btDiffMatch(x); }   // for the count beside each chapter
 function btMore(){ BT.shown+=60; btRenderPool(); }
 function btRenderPool(){
   const box=el("btPool"); if(!box) return;
@@ -4480,7 +4540,7 @@ function btRenderPool(){
   const spread=DIFFICULTIES.filter(k=>lv[k]).map(k=>esc(k)+" "+lv[k]).join(" \u00b7 ");
   const PB_=poolInfo(BT.src);
   el("btPoolMsg").innerHTML=`<b>${all.length}</b> question${all.length===1?"":"s"} in ${esc(PB_.what)} match${all.length===1?"es":""} these filters — ${left.length} not yet in the paper.`
-    +(spread&&val("btDiff")==="all"?`<br><span style="font-size:12px">By level: ${spread}</span>`:"")
+    +(spread&&!BT.diffs.size?`<br><span style="font-size:12px">By level: ${spread}</span>`:"")
     +(BT.hidden?`<br><span style="font-size:12px" class="muted">${BT.hidden} question${BT.hidden===1?"":"s"} from the other databases matched too, but ${BT.hidden===1?"it is":"they are"} kept out of this paper — each database builds its own.</span>`:"")
     +(shownLeft?` &nbsp;<a href="#" onclick="btAddAllShown();return false">Add the ${shownLeft} shown below</a>`:"")
     +(left.length>shownLeft?` &nbsp;\u00b7&nbsp; <a href="#" onclick="btAddAllMatching();return false">Add all ${left.length}</a>`:"");
