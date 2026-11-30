@@ -1122,7 +1122,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: it opens straight away"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: every real file name"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -1197,6 +1197,7 @@ async function pageQuestions(){
    that needs re-reading — there is no longer a single Question bank page to send it back to. */
 function refreshAfterQuestionChange(){
   qdbForget();                      // something was added or changed; what was read is out of date
+  chapterIndexForget();
   if(CURRENT_PAGE==="questions"){ loadQuestions(); loadBankCounts(); return; }
   if(CURRENT_PAGE==="qdb"||CURRENT_PAGE==="testqdb"||CURRENT_PAGE==="aiqdb") qdbLoad(true);
 }
@@ -3904,9 +3905,20 @@ function chapterFromFileName(name){
   let s=String(name==null?"":name).replace(/\.(docx|doc)$/i,"");
   s=s.replace(/_+/g," ").replace(/\s+/g," ").trim();
   s=s.replace(/^[\s.\-–—)\]]*\d{1,3}[\s.\-–—)\]]+/,"");                 // "1." · "01 -" · "(2)"
-  s=s.replace(/^(?:chapters?|chap|ch|units?|lessons?)\b[\s.\-–—:]*\d{0,3}[\s.\-–—:]+/i,"");
+  s=s.replace(/^[\s(]*[A-Za-z][\s]*[.)][\s]+(?=[A-Z])/,"");              // "A. Reproduction in Organisms"
+  /* Windows adds " - Copy" when a file is duplicated, and the copy is the same chapter. */
+  s=s.replace(/[\s\-–—_]*\bcopy\b[\s]*(?:\(\s*\d+\s*\))?[\s]*$/i,"");
+  /* "Unit 3 Thermodynamics" is a numbered unit; "Units and Measurement" is a chapter that
+     happens to start with the word. The number is what tells them apart, so it is required —
+     without it, that chapter was being filed as "and Measurement". */
+  s=s.replace(/^(?:chapters?|chap|ch|units?|lessons?)\b[\s.\-–—:]*\d{1,3}[\s.\-–—:]+/i,"");
+  s=s.replace(/^chapter\b[\s]*[-–—:][\s]*/i,"");                              // "Chapter - Gravitation"
+  /* A long chapter is split across two files: "Gravitation-Part-I" and "Gravitation-Part-II",
+     "Motion in a Plane_Part-I" and "_Part-II". They are one chapter, so the part is dropped and
+     both files land together. */
+  s=s.replace(/[\s_\-–—,(]*\bpart\b[\s.\-–—:_]*(?:[ivx]{1,4}|\d{1,2}|[a-d])[\s)]*$/i,"");
   s=s.replace(/[\s.\-–—_]*\d{1,2}[-\/.]\d{1,2}[-\/.]\d{2,4}\s*$/,"");             // a date on the end
-  return s.replace(/\s+/g," ").trim();
+  return s.replace(/\s+/g," ").replace(/[\s\-–—_,:]+$/,"").trim();
 }
 
 /* The database is filled from books, and a book says a good deal about how hard a question is:
@@ -4021,6 +4033,148 @@ function gradeUpload(list){
 function gradeDifficulty(q){
   return isPastYearQ(q)?"Previous Year":levelFor(questionWeight(q),GRADE_ANCHORS);
 }
+/* ============================================================
+   THE SAME CHAPTER, NAMED TWO WAYS
+
+   Two publishers write the same chapter differently: "Structure of Atom" and "Structure of the
+   Atom", "p-Block Elements" and "The p-Block Elements", "Redox Reactions" and "Redox Reaction",
+   "Units and Measurements" and "Units & Measurement". Filed as they are written, one chapter
+   becomes two, the chapter list fills with near-twins, and a chapter test draws from only one
+   of the books.
+
+   So a name is reduced to a key before it is compared: lower case, no punctuation, "&" read as
+   "and", the small words dropped, and plurals cut back. Two names with the same key are the
+   same chapter. Names that are close but not equal are matched on the words they share, and
+   that one is shown for you to agree with rather than filed quietly.
+   ============================================================ */
+function chapterKey(name){
+  return String(name||"").toLowerCase()
+    .replace(/[\u2010-\u2015]/g,"-")
+    .replace(/&/g," and ")
+    .replace(/[^a-z0-9]+/g," ")
+    .replace(/\b(?:the|a|an|of|in|on|for|and|to|its|their|part|chapter|unit)\b/g," ")
+    /* plural cut back to singular: "gases" to "gas", "devices" to "device", "elements" to
+       "element". Trimming "es" from everything turned "devices" into "devic" while "device"
+       stayed whole, so the two never met. */
+    .replace(/\b([a-z]{2,}(?:s|x|z|ch|sh))es\b/g,"$1")
+    .replace(/\b([a-z]{3,}[^s])s\b/g,"$1")
+    .replace(/\s+/g," ").trim();
+}
+/* How many single-letter changes turn one word into the other. */
+function editDistance(a,b){
+  const m=a.length, n=b.length;
+  if(!m) return n; if(!n) return m;
+  let prev=new Array(n+1), cur=new Array(n+1);
+  for(let j=0;j<=n;j++) prev[j]=j;
+  for(let i=1;i<=m;i++){
+    cur[0]=i;
+    for(let j=1;j<=n;j++)
+      cur[j]=Math.min(prev[j]+1,cur[j-1]+1,prev[j-1]+(a.charAt(i-1)===b.charAt(j-1)?0:1));
+    const t=prev; prev=cur; cur=t;
+  }
+  return prev[n];
+}
+/* The same word with a slip of the finger — "Processes" typed as "Princesses". Only for words
+   long enough that being nearly the same means something: "solid" and "fluid" are five letters
+   apart in spelling and a whole chapter apart in meaning, so short words must match exactly. */
+function wordLikeness(a,b){
+  if(a===b) return 1;
+  if(a.length<6||b.length<6) return 0;
+  if(Math.abs(a.length-b.length)>3) return 0;
+  return 1-editDistance(a,b)/Math.max(a.length,b.length);
+}
+const WORD_TYPO=0.75;
+/* 1 when they are the same chapter under two names; below that, the share of words they have
+   in common. */
+function chapterLikeness(a,b){
+  const ka=chapterKey(a), kb=chapterKey(b);
+  if(!ka||!kb) return 0;
+  if(ka===kb) return 1;
+  const A=ka.split(" ").filter(Boolean), B=kb.split(" ").filter(Boolean);
+  if(!A.length||!B.length) return 0;
+  const sa=new Set(A), sb=new Set(B);
+  let shared=0; sa.forEach(w=>{ if(sb.has(w)) shared++; });
+  /* the words left over on each side, paired off by how alike they are — a word typed wrong
+     counts for nearly as much as one typed right, but never quite */
+  const leftA=[...sa].filter(w=>!sb.has(w));
+  const leftB=[...sb].filter(w=>!sa.has(w));
+  let typos=0;
+  leftA.forEach(w=>{
+    let best=0, at=-1;
+    leftB.forEach((v,i)=>{ if(v===null) return; const s=wordLikeness(w,v); if(s>best){ best=s; at=i; } });
+    if(best>=WORD_TYPO){ typos+=0.9; leftB[at]=null; }
+  });
+  const plain=(shared+typos)/Math.max(sa.size,sb.size);
+  /* One name sitting inside the other: "Chemical Thermodynamics" and "Thermodynamics", "Laws of
+     Motion" and "Motion". That is the same chapter with the book's own wording in front of it,
+     so long as the shorter name carries a word of its own — "Organic Chemistry" and
+     "Chemistry" is the subject, not a chapter, and must not be run together. */
+  const small=sa.size<=sb.size?sa:sb, large=small===sa?sb:sa;
+  let inside=true; small.forEach(w=>{ if(!large.has(w)) inside=false; });
+  if(inside){
+    const own=[...small].filter(w=>w.length>=5&&!CHAP_GENERIC.has(w));
+    if(own.length) return Math.max(plain,0.8);
+  }
+  return plain;
+}
+/* Words too general to tell one chapter from another on their own. */
+const CHAP_GENERIC=new Set(["chemistry","physic","physics","biology","botany","zoology",
+  "mathematic","mathematics","math","science","general","basic","concept","introduction",
+  "element","matter","system","structure","properties","propertie","study"]);
+/* Every chapter already in the uploaded database, by subject and class, with how many it holds.
+   Read once a session, and only the chapter names come back — not the questions. */
+let CHAP_INDEX=null, CHAP_INDEX_BUSY=null;
+function chapterIndexForget(){ CHAP_INDEX=null; CHAP_INDEX_BUSY=null; }
+async function loadChapterIndex(force){
+  if(CHAP_INDEX&&!force) return CHAP_INDEX;
+  if(CHAP_INDEX_BUSY&&!force) return CHAP_INDEX_BUSY;
+  const tags=[...new Set([...EXAM_TAGS,...EXAM_KEYS])];
+  CHAP_INDEX_BUSY=(async()=>{
+    const idx={};
+    try{
+      await Promise.all(tags.map(tag=>readSlim(
+        db.collection("questions").where("status","==","live").where("exam","==",tag),
+        ["topic","subject","class","source"],25000,page=>{
+          page.forEach(r=>{
+            if(!r.topic||poolOf(r)!=="file") return;
+            const k=(r.subject||"")+"|"+(r.class||"");
+            idx[k]=idx[k]||{};
+            idx[k][r.topic]=(idx[k][r.topic]||0)+1;
+          });
+          return true;
+        })));
+    }catch(e){ console.warn("Could not read the chapter list",e); }
+    CHAP_INDEX=idx; CHAP_INDEX_BUSY=null;
+    return idx;
+  })();
+  return CHAP_INDEX_BUSY;
+}
+function chaptersStored(subject,cls){
+  return (CHAP_INDEX&&CHAP_INDEX[(subject||"")+"|"+(cls||"")])||{};
+}
+/* The chapter already in the database that this file's name is most like. */
+function bestChapterMatch(name,subject,cls){
+  const pool=chaptersStored(subject,cls);
+  let best=null, score=0;
+  Object.keys(pool).forEach(n=>{
+    const s=chapterLikeness(name,n);
+    if(s>score||(s===score&&best&&pool[n]>pool[best])){ score=s; best=n; }
+  });
+  return best&&score>0?{name:best,score,count:pool[best]}:null;
+}
+const CHAP_SURE=0.999;       // the same chapter beyond doubt
+const CHAP_LIKELY=0.7;       // close enough to file there, with it said plainly on the row
+/* Works out, for each file picked, which chapter it should join. */
+function bkMatchChapters(){
+  const subject=val("bkSubject"), cls=val("bkClass");
+  BK_FILES.forEach(x=>{
+    x.raw=chapterFromFileName(x.name);
+    if(x.byHand) return;                       // the chapter was typed in; leave it alone
+    const m=bestChapterMatch(x.raw,subject,cls);
+    if(m&&m.score>=CHAP_LIKELY){ x.chapter=m.name; x.match=m; x.near=null; }
+    else { x.chapter=x.raw; x.match=null; x.near=(m&&m.score>=0.45)?m:null; }
+  });
+}
 let BK_FILES=[], BANK_UP_PARSED=[], BANK_UP_FILE="", BANK_UP_DONE=false;
 function openBankUpload(){
   modal(`<h2>📥 Upload questions into the database</h2>
@@ -4045,6 +4199,10 @@ function openBankUpload(){
       <button class="btn" id="bkAddBtn" onclick="bankUploadRun()" disabled>Add to the database</button></div>`,true);
   BK_FILES=[]; BANK_UP_PARSED=[]; BANK_UP_FILE=""; BANK_UP_DONE=false;
   bkFillSubjects();
+  if(el("bkSubject")) el("bkSubject").onchange=()=>{ bkMatchChapters(); bkRenderList(); };
+  if(el("bkClass")) el("bkClass").onchange=()=>{ bkMatchChapters(); bkRenderList(); };
+  /* the chapter names already stored, read in the background while the files are being picked */
+  loadChapterIndex().then(()=>{ bkMatchChapters(); bkRenderList(); });
 
 }
 /* The subjects offered follow whichever exams these questions are for. */
@@ -4057,11 +4215,31 @@ function bkFilesChosen(){
   const picked=[...(el("bkFile").files||[])];
   BK_FILES=picked.map((f,i)=>({file:f,name:f.name,chapter:chapterFromFileName(f.name),state:"waiting",note:"",live:0,pending:0,i}));
   BANK_UP_DONE=false; BANK_UP_PARSED=[]; el("bkPreview").innerHTML=""; setMsg("bkMsg","","ok");
+  bkMatchChapters();
   bkRenderList();
+  if(!CHAP_INDEX) loadChapterIndex().then(()=>{ bkMatchChapters(); bkRenderList(); });
   setBtn("bkAddBtn",!BK_FILES.length,
     BK_FILES.length>1?`Read and add all ${BK_FILES.length} files`:"Read and add this file");
 }
-function bkChapterEdited(i,v){ if(BK_FILES[i]) BK_FILES[i].chapter=v; }
+function bkChapterEdited(i,v){
+  const x=BK_FILES[i]; if(!x) return;
+  x.chapter=v; x.byHand=true;
+  /* typed or picked by hand: say where it will land now, without changing it again */
+  const pool=chaptersStored(val("bkSubject"),val("bkClass"));
+  x.match=pool[v]!==undefined?{name:v,score:1,count:pool[v]}:null;
+  const n=el("bkN"+i); if(n) n.innerHTML=bkChapterNote(x);
+}
+/* What the row says will happen to this file. */
+function bkChapterNote(x){
+  if(!CHAP_INDEX) return `<span class="muted" style="font-size:11.5px">looking at what is already stored\u2026</span>`;
+  if(x.match&&x.match.score>=CHAP_SURE)
+    return `<span style="font-size:11.5px;color:var(--accent)">joins the ${x.match.count} already filed under this chapter</span>`;
+  if(x.match)
+    return `<span style="font-size:11.5px;color:var(--gold)">reads as your existing <b>${esc(x.match.name)}</b> (${x.match.count} there) \u2014 it will join them. The file says \u201c${esc(x.raw)}\u201d; change it above if they are different chapters.</span>`;
+  if(x.near)
+    return `<span class="muted" style="font-size:11.5px">a new chapter. The nearest you have is <b>${esc(x.near.name)}</b> (${x.near.count}) \u2014 near, but not near enough to join it. If they are the same chapter, pick it in the box above.</span>`;
+  return `<span class="muted" style="font-size:11.5px">a new chapter \u2014 nothing like it is stored yet</span>`;
+}
 function bkStateText(x){
   if(x.state==="working") return `<span class="muted"><span class="loader"></span> reading…</span>`;
   if(x.state==="done") return `✓ ${x.live} added${x.pending?` · ${x.pending} to review`:""}`;
@@ -4075,12 +4253,16 @@ function bkRenderList(){
   box.innerHTML=`<div style="margin-top:12px;border:1px solid var(--line);border-radius:10px;overflow:hidden">
       <div class="row" style="gap:0;background:#f2efe8;padding:7px 10px;font-size:12px;font-weight:600">
         <div style="flex:1.1">File</div><div style="flex:1.3">Chapter it is filed under</div><div style="width:150px;flex:none">What happened</div></div>
-      ${BK_FILES.map((x,i)=>`<div class="row" style="gap:0;padding:7px 10px;border-top:1px solid var(--line);align-items:center">
+      ${BK_FILES.map((x,i)=>`<div class="row" style="gap:0;padding:7px 10px;border-top:1px solid var(--line);align-items:flex-start">
         <div style="flex:1.1;font-size:12.5px;min-width:0;word-break:break-word;padding-right:8px">${esc(x.name)}</div>
-        <div style="flex:1.3;padding-right:8px"><input value="${esc(x.chapter)}" oninput="bkChapterEdited(${i},this.value)" style="font-size:13px;margin:0"/></div>
+        <div style="flex:1.3;padding-right:8px;min-width:0">
+          <input value="${esc(x.chapter)}" list="bkChapList" oninput="bkChapterEdited(${i},this.value)" style="font-size:13px;margin:0"/>
+          <div id="bkN${i}" style="margin-top:3px;line-height:1.35">${bkChapterNote(x)}</div></div>
         <div style="width:150px;flex:none;font-size:12px" id="bkS${i}">${bkStateText(x)}</div></div>`).join("")}
     </div>
-    <p class="muted" style="font-size:12.5px;margin:6px 0 0">The chapter comes from each file's name — change it here if you want it filed under something else.</p>`;
+    <datalist id="bkChapList">${Object.keys(chaptersStored(val("bkSubject"),val("bkClass"))).sort()
+      .map(c=>`<option value="${esc(c)}"></option>`).join("")}</datalist>
+    <p class="muted" style="font-size:12.5px;margin:6px 0 0">The chapter comes from each file's name, matched against the chapters you already have, so the same chapter from two different books ends up in one place. Change any of them here \u2014 the box offers every chapter already stored.</p>`;
 }
 async function bankUploadRun(){
   if(!BK_FILES.length||BANK_UP_DONE) return;
@@ -4098,6 +4280,13 @@ async function bankUploadRun(){
       live+=r.live; pend+=r.pending; skip+=r.skipped; done++;
     }catch(e){ x.state="fail"; x.note=errMsg(e); failed++; }
     bkSetState(x.i);
+  }
+  /* what was just added belongs in the chapter list, so a second batch matches against it */
+  if(CHAP_INDEX){
+    const k=(meta.subject||"")+"|"+(meta.cls||"");
+    CHAP_INDEX[k]=CHAP_INDEX[k]||{};
+    BK_FILES.forEach(x=>{ if(x.state==="done"&&x.chapter)
+      CHAP_INDEX[k][x.chapter]=(CHAP_INDEX[k][x.chapter]||0)+(x.live||0)+(x.pending||0); });
   }
   BANK_UP_DONE=!failed&&(live+pend)>0;
   setMsg("bkMsg",`✓ ${live} question${live===1?"":"s"} added to your database from ${done} file${done===1?"":"s"}`
