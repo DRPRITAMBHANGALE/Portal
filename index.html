@@ -1122,7 +1122,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: duplicates anywhere"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: it opens straight away"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -1196,8 +1196,9 @@ async function pageQuestions(){
 /* A question has just been written, changed or generated. Whichever screen is open is the one
    that needs re-reading — there is no longer a single Question bank page to send it back to. */
 function refreshAfterQuestionChange(){
+  qdbForget();                      // something was added or changed; what was read is out of date
   if(CURRENT_PAGE==="questions"){ loadQuestions(); loadBankCounts(); return; }
-  if(CURRENT_PAGE==="qdb"||CURRENT_PAGE==="testqdb"||CURRENT_PAGE==="aiqdb") qdbLoad();
+  if(CURRENT_PAGE==="qdb"||CURRENT_PAGE==="testqdb"||CURRENT_PAGE==="aiqdb") qdbLoad(true);
 }
 async function loadBankCounts(){
   const exam=val("qfExam"),cls=val("qfClass"),subj=val("qfSubject");
@@ -1236,18 +1237,26 @@ const PIC_IN_TEXT=/\[\[img:data:[^\]]*\]\]/g;
 function withoutPictures(v){
   return typeof v==="string" ? v.replace(PIC_IN_TEXT," [diagram] ") : v;
 }
-async function readSlim(query,fields,cap){
-  const PAGE=150, out=[]; let last=null; cap=cap||6000;
+/* Reads a query a page at a time, keeping only the fields asked for and with the diagrams left
+   behind. The page used to be 150, which meant a hundred and more trips to the server before a
+   screen of sixteen thousand questions could show anything; 600 is four times fewer. `onPage`
+   is handed each page as it lands, so a screen can start drawing before the rest arrives —
+   and if it returns false the reading stops, which is what happens when the person changes a
+   filter and the answer is no longer wanted. */
+async function readSlim(query,fields,cap,onPage){
+  const PAGE=600, out=[]; let last=null; cap=cap||6000;
   while(out.length<cap){
     let q=query.limit(Math.min(PAGE,cap-out.length));
     if(last) q=q.startAfter(last);
     const snap=await q.get();
     if(snap.empty) break;
+    const page=[];
     snap.forEach(d=>{
       const x=d.data(), o={id:d.id};
       (fields||Object.keys(x)).forEach(f=>{ if(x[f]!==undefined) o[f]=withoutPictures(x[f]); });
-      out.push(o);
+      page.push(o); out.push(o);
     });
+    if(onPage&&onPage(page)===false) break;
     last=snap.docs[snap.docs.length-1];
     if(snap.size<PAGE) break;
   }
@@ -1305,6 +1314,7 @@ function pageQuestionDatabase(pool){
     <div class="note" style="margin-bottom:14px">${P.note}</div>
     <div class="bar">
       <div class="spacer" style="flex:1"></div>
+      <button class="btn ghost" onclick="qdbForget();qdbLoad(true)">\u21bb Read it again</button>
       ${P.key==="file"
         ? `<button class="btn ghost" onclick="openSelfUploadHistory('bankUpload')">🕘 Previous uploads</button>
            <button class="btn" onclick="openBankUpload()">📥 Upload into the database</button>`
@@ -1340,30 +1350,54 @@ function pageQuestionDatabase(pool){
   QDB={rows:[],shown:80,loaded:false,sel:new Set(),pool:P.key,regrade:null};
   qdbLoad();
 }
-async function qdbLoad(){
+/* What was read last time, for this session only. Coming back to the screen, or putting a
+   filter back the way it was, is then instant rather than another sixteen thousand reads.
+   Anything that changes what is stored empties it. */
+let QDB_CACHE={};
+function qdbForget(){ QDB_CACHE={}; }
+const QDB_FIELDS=["text","subject","topic","class","difficulty","exam","correct",
+  "answerType","numAnswer","numerical","year","uploadName","source","uploadId","seq","qNum","block",
+  "createdAt","blockLabel"];
+let QDB_LOAD=0;
+async function qdbLoad(force){
   const exam=val("qdExam"), cls=val("qdClass"), status=val("qdStatus")||"live";
-  el("qdSummary").innerHTML=`<div class="card" style="margin-bottom:16px"><div class="muted">Counting…</div></div>`;
+  const pool=QDB.pool||"file", key=[pool,exam,cls,status].join("|");
+  const mine=++QDB_LOAD;                       // a later load wins; this one stops painting
+  if(!force&&QDB_CACHE[key]){
+    QDB.rows=QDB_CACHE[key]; QDB.loaded=true; QDB.shown=80;
+    qdbFillPickers(); qdbRender();
+    return;
+  }
+  el("qdSummary").innerHTML=`<div class="card" style="margin-bottom:16px"><div class="muted">Reading the database…</div></div>`;
   el("qdChapters").innerHTML=`<div class="muted">Loading…</div>`;
   el("qdList").innerHTML=`<div class="muted">Loading…</div>`;
   /* everything carrying one of the tags, and anything saved before the tags existed, so nothing
      in the database can be invisible on the one screen meant to show all of it */
   const tags=exam==="all"?[...new Set([...EXAM_TAGS,...EXAM_KEYS])]:[exam];   // EXAM_TAGS leads with ALL_TAG
+  const seen=new Set(), rows=[];
+  let painted=0;
+  const keep=()=>{ QDB.rows=rows.filter(r=>poolOf(r)===pool); QDB.loaded=true; };
+  const paint=()=>{ if(mine!==QDB_LOAD) return; keep(); qdbFillPickers(); qdbRender(true); };
   try{
-    const seen=new Set(), rows=[];
-    for(const tag of tags){
+    /* the tags are asked for all at once rather than one after the other — seven short waits
+       side by side instead of seven in a row */
+    await Promise.all(tags.map(tag=>{
       let q=db.collection("questions").where("status","==",status).where("exam","==",tag);
       if(cls!=="all") q=q.where("class","==",cls);
-      const got=await readSlim(q,["text","subject","topic","class","difficulty","exam","correct",
-        "answerType","numAnswer","numerical","year","uploadName","source","uploadId","seq","qNum","block",
-        "createdAt"],9000);
-      got.forEach(r=>{ if(!seen.has(r.id)){ seen.add(r.id); rows.push(r); } });
-    }
-    /* the one place the two are separated — everything downstream sees one pool only */
-    QDB.rows=rows.filter(r=>poolOf(r)===(QDB.pool||"file"));
-    QDB.loaded=true; QDB.shown=80;
-    qdbFillPickers();
-    qdbRender();
+      return readSlim(q,QDB_FIELDS,25000,page=>{
+        if(mine!==QDB_LOAD) return false;      // the screen has moved on; stop reading
+        page.forEach(r=>{ if(!seen.has(r.id)){ seen.add(r.id); rows.push(r); } });
+        const now=Date.now();
+        if(now-painted>500){ painted=now; paint(); }
+        return true;
+      });
+    }));
+    if(mine!==QDB_LOAD) return;
+    keep(); QDB.shown=80;
+    QDB_CACHE[key]=QDB.rows;
+    qdbFillPickers(); qdbRender();
   }catch(e){
+    if(mine!==QDB_LOAD) return;
     el("qdSummary").innerHTML=errBox(e); el("qdChapters").innerHTML=""; el("qdList").innerHTML="";
   }
 }
@@ -1518,7 +1552,7 @@ async function qdbRegradeApply(){
     QDB.regrade=null;
     setMsg("rgMsg","\u2713 "+todo.length+" question"+(todo.length===1?"":"s")+" moved to a new level.","ok");
     setBtn("rgApply",true,"\u2713 Done");
-    await qdbLoad();
+    qdbForget(); await qdbLoad(true);
   }catch(e){ setMsg("rgMsg",errMsg(e),"err"); setBtn("rgApply",false,"Apply"); }
 }
 
@@ -1548,7 +1582,10 @@ function qdbAnsLabel(r){
   if(r.answerType==="numeric"||r.numerical) return r.numAnswer==null?"—":esc(String(r.numAnswer))+" (typed)";
   return r.correct==null?"—":optLetter(r.correct);
 }
-function qdbRender(){
+/* While the reading is still going on, everything cheap is drawn — the tiles, the chapter
+   table, the list of files. The eighty questions themselves are left until the end, because
+   typesetting their equations is the slow part and there is no sense doing it five times. */
+function qdbRender(stillReading){
   if(!QDB.loaded) return;
   qdbFillChapters();
   qdbRenderFiles();
@@ -1582,6 +1619,10 @@ function qdbRender(){
     : emptyState("Nothing stored for these choices",poolInfo(QDB.pool).hint);
 
   // ---- the questions themselves
+  if(stillReading){
+    el("qdList").innerHTML=`<div class="muted"><span class="loader"></span> Read ${QDB.rows.length} so far… the questions appear once it has them all.</div>`;
+    return;
+  }
   const show=rows.slice(0,QDB.shown);
   qdbRenderTools(rows.length,show.length);
   el("qdList").innerHTML=(show.length
@@ -1732,7 +1773,7 @@ async function qdbDeleteIds(ids,title,lead){
       setMsg("qdMsg","Deleting\u2026 "+Math.min(i+400,ids.length)+" of "+ids.length,"ok");
     }
     ids.forEach(id=>QDB.sel.delete(id));
-    await qdbLoad();
+    qdbForget(); await qdbLoad(true);
     setMsg("qdMsg","\u2713 "+ids.length+" question"+(ids.length===1?"":"s")+" deleted.","ok");
   }catch(e){ setMsg("qdMsg",errMsg(e),"err"); }
 }
