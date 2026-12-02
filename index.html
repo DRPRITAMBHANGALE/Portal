@@ -1122,7 +1122,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: where one set ends"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: clear out whole files"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -1307,7 +1307,7 @@ function openAIGen(){
    Everything is read slim — a few lines per question, with the diagrams left behind — so a bank
    of several thousand can be looked through on a phone.
    ============================================================ */
-let QDB={rows:[],shown:80,loaded:false,sel:new Set(),pool:"file",regrade:null};
+let QDB={rows:[],shown:80,loaded:false,sel:new Set(),fsel:new Set(),pool:"file",regrade:null};
 function pageQuestionDatabase(pool){
   const P=poolInfo(pool||"file");
   setView(`<h1 class="page-title">${esc(P.title)}</h1>
@@ -1348,7 +1348,7 @@ function pageQuestionDatabase(pool){
     <div class="card"><h3 style="margin-top:0">The questions</h3>
       <div id="qdTools"></div><div class="msg" id="qdMsg"></div>
       <div id="qdList" class="muted">Loading…</div></div>`);
-  QDB={rows:[],shown:80,loaded:false,sel:new Set(),pool:P.key,regrade:null};
+  QDB={rows:[],shown:80,loaded:false,sel:new Set(),fsel:new Set(),pool:P.key,regrade:null};
   qdbLoad();
 }
 /* What was read last time, for this session only. Coming back to the screen, or putting a
@@ -1488,8 +1488,11 @@ function qdbRenderFiles(){
   if(!list.length){ box.innerHTML=emptyState("No files here yet",poolInfo(QDB.pool).hint); return; }
   const unplaced=list.filter(u=>!u.placed).length;
   box.innerHTML=(unplaced?`<div class="note" style="margin-bottom:10px">⚠ ${unplaced} file${unplaced===1?" was":"s were"} uploaded before the portal recorded each question's place in its file, so ${unplaced===1?"it":"they"} cannot be printed back in the exact original order — questions numbered 1 in different exercises end up together. Upload ${unplaced===1?"that file":"those files"} again (<a href="#" onclick="openSelfUploadHistory('bankUpload');return false">undo the old upload first</a>) and the order will be exact.</div>`:"")
-    +tableHTML(["File","Uploaded","Subject","Chapter","Class","Questions",""],
-    list.map(u=>[`<b>${esc(u.name)}</b>`+(u.placed?"":`<br><span class="muted" style="font-size:11.5px">order not recorded — upload again for the exact order</span>`),
+    +qdbFileTools(list)
+    +tableHTML([ME.role==="master"?"":"","File","Uploaded","Subject","Chapter","Class","Questions",""],
+    list.map(u=>[
+      ME.role==="master"?`<input type="checkbox" style="width:auto" ${QDB.fsel.has(u.key)?"checked":""} onchange="qdbFileTick('${u.key}',this.checked)" title="Pick this file"/>`:"",
+      `<b>${esc(u.name)}</b>`+(u.placed?"":`<br><span class="muted" style="font-size:11.5px">order not recorded — upload again for the exact order</span>`),
       fmtUploadWhen(u.when),
       [...u.subjects].map(subjTag).join(" "),
       esc([...u.chapters].join(", ")||"\u2014"),
@@ -1498,6 +1501,44 @@ function qdbRenderFiles(){
       `<div class="rowacts"><button class="btn ghost sm" onclick="qdbPrintUpload('${u.key}',true)">🖨 Print with answers &amp; solutions</button>
         ${ME.role==="master"?`<button class="btn ghost sm" onclick="qdbRegrade('${u.key}')">\u2696 Work out the levels again</button>
         <button class="btn ghost sm danger" onclick="qdbDeleteFile('${u.key}')">\ud83d\uddd1 Delete this file</button>`:""}</div>`]));
+}
+/* Picking whole files out to be removed. With the same chapter uploaded several times over,
+   clearing them one row at a time is one confirmation per row; this does the lot in one. */
+function qdbFileTick(key,on){
+  if(on) QDB.fsel.add(key); else QDB.fsel.delete(key);
+  qdbRenderFiles();
+}
+function qdbFilePickAll(on){
+  QDB.fsel=on?new Set(qdbUploads().map(u=>u.key)):new Set();
+  qdbRenderFiles();
+}
+function qdbFileTools(list){
+  if(ME.role!=="master") return "";
+  const live=new Set(list.map(u=>u.key));
+  [...QDB.fsel].forEach(k=>{ if(!live.has(k)) QDB.fsel.delete(k); });   // gone from the screen, gone from the pick
+  const picked=list.filter(u=>QDB.fsel.has(u.key));
+  const qs=picked.reduce((n,u)=>n+u.rows.length,0);
+  return `<div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+      <b style="font-size:13px">${picked.length?picked.length+" file"+(picked.length===1?"":"s")+" picked · "+qs+" question"+(qs===1?"":"s"):"Pick files to remove"}</b>
+      <button class="btn ghost sm" style="width:auto" onclick="qdbFilePickAll(true)">Pick all ${list.length}</button>
+      ${picked.length?`<button class="btn ghost sm" style="width:auto" onclick="qdbFilePickAll(false)">Unpick all</button>`:""}
+      <div class="spacer" style="flex:1"></div>
+      <button class="btn danger sm" style="width:auto" ${picked.length?"":"disabled"} onclick="qdbDeletePickedFiles()">\ud83d\uddd1 Delete the ${picked.length||""} picked file${picked.length===1?"":"s"}</button>
+    </div><div class="msg" id="qdFileMsg"></div>`;
+}
+async function qdbDeletePickedFiles(){
+  if(ME.role!=="master") return;
+  const picked=qdbUploads().filter(u=>QDB.fsel.has(u.key));
+  if(!picked.length) return;
+  const ids=[]; picked.forEach(u=>u.rows.forEach(r=>ids.push(r.id)));
+  const names=picked.map(u=>u.name);
+  const lead=picked.length+" file"+(picked.length===1?"":"s")+":\n"
+    +names.slice(0,6).map(n=>"  • "+n).join("\n")
+    +(names.length>6?"\n  • and "+(names.length-6)+" more":"")+"\n\n";
+  /* only let go of the picks if the questions actually went: a cancelled delete must leave the
+     files ticked, so the person can finish it properly rather than tick them all again */
+  if(await qdbDeleteIds(ids,"Delete "+picked.length+" file"+(picked.length===1?"":"s")+"?",lead))
+    QDB.fsel=new Set();
 }
 /* ---- Working out the levels of a file already in the database ----
    A file uploaded before the portal graded anything came in at one level for all of it, which
@@ -1756,7 +1797,7 @@ async function qdbDeleteFile(key){
 /* Nothing brings these back, so what is about to happen is spelled out first — including
    whether any of them is already sitting in a paper that has been built. */
 async function qdbDeleteIds(ids,title,lead){
-  if(!ids.length) return;
+  if(!ids.length) return false;
   let used=0;
   try{ const u=await loadUsedQuestionIds(); used=ids.filter(id=>u.has(id)).length; }catch(_){}
   const msg=(lead||"")
@@ -1764,7 +1805,7 @@ async function qdbDeleteIds(ids,title,lead){
     +(used?"\n\n\u26a0 "+used+" of them "+(used===1?"is":"are")+" already used in a paper you have built. "
         +(used===1?"It":"They")+" will disappear from that paper too, and a scheduled paper would be left with fewer questions than it was set with.":"")
     +"\n\nThis cannot be undone.";
-  if(!await askTypedDelete(title,msg)) return;
+  if(!await askTypedDelete(title,msg)) return false;
   setMsg("qdMsg","Deleting\u2026","ok");
   try{
     for(let i=0;i<ids.length;i+=400){
@@ -1776,7 +1817,8 @@ async function qdbDeleteIds(ids,title,lead){
     ids.forEach(id=>QDB.sel.delete(id));
     qdbForget(); await qdbLoad(true);
     setMsg("qdMsg","\u2713 "+ids.length+" question"+(ids.length===1?"":"s")+" deleted.","ok");
-  }catch(e){ setMsg("qdMsg",errMsg(e),"err"); }
+    return true;
+  }catch(e){ setMsg("qdMsg",errMsg(e),"err"); return false; }
 }
 
 /* One question, read in full, with a way to put it right. */
