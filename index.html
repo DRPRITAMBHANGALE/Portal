@@ -1122,7 +1122,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: put it right in the paper"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: toppers opens on a phone"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -6640,6 +6640,15 @@ function openSolutions(){
   if(!LAST_PAPER){ setMsg("ppMsg","Generate the question paper first — then its solutions will match exactly.","err"); return; }
   openPaperWindow(buildPaperDoc(LAST_PAPER.meta,LAST_PAPER.groups,true));
 }
+/* Enough rows of it, each wider than the page, to cover the sheet corner to corner once the
+   whole block is turned on its side. It is written as text, not as a background picture, so
+   it still prints when "Background graphics" is left switched off in the print window. */
+const WATERMARK_TEXT="SONAM TUITIONS";
+function paperWatermark(){
+  let one=""; for(let i=0;i<4;i++) one+=(i?"&nbsp;&nbsp;·&nbsp;&nbsp;":"")+esc(WATERMARK_TEXT);
+  let rows=""; for(let i=0;i<22;i++) rows+="<span>"+one+"</span>";
+  return '<div class="wmwrap" aria-hidden="true"><div class="wm">'+rows+"</div></div>";
+}
 function buildPaperDoc(meta,groups,withSolutions){
   const marks=EXAMS[meta.exam], total=groups.reduce((a,g)=>a+g.qs.reduce((s,q)=>s+examMarks(meta.exam,q.subject),0),0);
   let n=0, body="";
@@ -6676,13 +6685,27 @@ function buildPaperDoc(meta,groups,withSolutions){
     .rad{border-top:1.5px solid currentColor;padding:0 2px;margin-left:1px}
     sup{font-size:.72em;vertical-align:super;line-height:0}sub{font-size:.72em;vertical-align:sub;line-height:0}
     .foot{text-align:center;color:#999;font-size:10.5px;margin-top:20px;border-top:1px solid #ddd;padding-top:6px}
+    /* The name across the sheet, behind the questions. It is fixed to the page rather than to
+       the text, so the browser paints it again on every page of the printout. */
+    .wmwrap{position:fixed;top:0;left:0;right:0;bottom:0;z-index:0;pointer-events:none;overflow:hidden}
+    .wm{position:absolute;top:50%;left:50%;width:190%;height:190%;
+        transform:translate(-50%,-50%) rotate(-30deg);
+        display:flex;flex-direction:column;justify-content:space-around}
+    .wm span{display:block;text-align:center;white-space:nowrap;
+        font-family:Georgia,'Times New Roman',serif;font-weight:bold;font-size:32px;letter-spacing:8px;
+        color:rgba(31,61,47,.085);
+        -webkit-print-color-adjust:exact;print-color-adjust:exact}
+    .sheet{position:relative;z-index:1}
     @media print{body{padding:0}@page{margin:14mm}}
   </style></head><body>
+  ${paperWatermark()}
+  <div class="sheet">
   <div class="head"><img src="${LOGO}" style="height:74px;width:auto;display:block;margin:0 auto 4px"/><div class="ttl">${esc(meta.title)}${withSolutions?" — Solutions":""}</div></div>
   <div class="meta"><span><b>Exam:</b> ${esc(meta.exam)}${meta.cls?` &middot; Class ${esc(clsLabel(meta.cls))}`:""}</span><span><b>Max Marks:</b> ${total}</span><span><b>Time:</b> ${meta.time} min</span></div>
   <div class="instr"><b>Instructions:</b> All questions are multiple choice with one correct option. Each correct answer carries the marks shown in [ ]${negLine}. ${withSolutions?"This copy shows answers and solutions.":"Mark your answers on the OMR/answer sheet."}</div>
   ${body}
   <div class="foot">Sonam Tuitions · generated from the test portal</div>
+  </div>
   <script>window.onload=function(){setTimeout(function(){window.print();},400);};<\/script>
   </body></html>`;
 }
@@ -8574,16 +8597,58 @@ function pageToppers(){
 }
 // every scheduled test that has at least one attempt matching the filters above
 let TP_ATTEMPTS=null,TP_STUDENTS=null;
-async function tpLoadData(){
+/* This screen used to ask for every attempt ever written, whole, and hold the lot in one
+   array. An attempt carries the answer the student gave to each question and the order the
+   paper put them in, which is nearly all of its size; a year of them is hundreds of
+   megabytes, and a phone kills the tab before the page has drawn. Only the handful of
+   fields the ranking reads are kept. The older papers that never recorded subject marks
+   still need their answers, but only for the few students actually being shown, so those
+   attempts are fetched one by one as the ranking is drawn, not all held here. */
+function tpSlimAttempt(id,a){
+  a=a||{};
+  const by=(a.bySubject&&Object.keys(a.bySubject).length)?a.bySubject:null;
+  const o={id:id,testId:a.testId||"",testTitle:a.testTitle||"",exam:a.exam||"",
+    studentUid:a.studentUid||"",centreId:a.centreId||"",atCentre:a.atCentre,
+    submittedAt:{seconds:(a.submittedAt&&a.submittedAt.seconds)||0},
+    startedAt:{seconds:(a.startedAt&&a.startedAt.seconds)||0},
+    timeTakenSec:(typeof a.timeTakenSec==="number")?a.timeTakenSec:null,
+    durationMin:a.durationMin||null,disqualified:!!a.disqualified,violations:a.violations||0,
+    score:a.score||0,total:a.total||0,correct:a.correct||0,wrong:a.wrong||0,
+    unattempted:a.unattempted||0,bySubject:by};
+  return o;
+}
+function tpSlimStudent(id,u){ u=u||{};
+  return {id:id,name:u.name||"",class:u.class||"",centreId:u.centreId||""}; }
+/* Read a page at a time and keep only the slim copy, so the whole collection is never in
+   memory at once however many papers have been written. */
+async function tpReadPaged(query,slim,onEach){
+  const PAGE=400; let last=null, n=0;
+  for(;;){
+    let q=query.limit(PAGE);
+    if(last) q=q.startAfter(last);
+    const snap=await q.get();
+    if(snap.empty) break;
+    snap.forEach(d=>{ onEach(slim(d.id,d.data())); n++; });
+    last=snap.docs[snap.docs.length-1];
+    if(snap.size<PAGE) break;
+  }
+  return n;
+}
+function tpForget(){ TP_ATTEMPTS=null; TP_STUDENTS=null; }
+async function tpLoadData(onCount){
   if(!TP_ATTEMPTS){
     let aq=db.collection("attempts").where("isPractice","==",false);
     if(ME.role==="admin") aq=aq.where("centreId","==",ME.centreId);
-    TP_ATTEMPTS=(await aq.get()).docs.map(d=>d.data());
+    const rows=[];
+    await tpReadPaged(aq,tpSlimAttempt,x=>{ rows.push(x); if(onCount) onCount(rows.length); });
+    TP_ATTEMPTS=rows;
   }
   if(!TP_STUDENTS){
     let uq=db.collection("users").where("role","==","student");
     if(ME.role==="admin") uq=uq.where("centreId","==",ME.centreId);
-    const us=await uq.get(); TP_STUDENTS={}; us.docs.forEach(d=>TP_STUDENTS[d.id]={id:d.id,...d.data()});
+    const map={};
+    await tpReadPaged(uq,tpSlimStudent,x=>{ map[x.id]=x; });
+    TP_STUDENTS=map;
   }
 }
 // the centre a paper was actually written at: the one recorded on the attempt, or, for an older
@@ -8610,7 +8675,8 @@ async function tpFillTests(){
   const box=el("tpTest"); if(!box) return;
   const keep=box.value;
   try{
-    await tpLoadData();
+    box.innerHTML=`<option value="">Reading the results…</option>`;
+    await tpLoadData(n=>{ if(n%400===0) box.innerHTML=`<option value="">Reading the results… ${n}</option>`; });
     const f=tpFilters(),seen={};
     TP_ATTEMPTS.forEach(a=>{ if(!tpKeep(a,f)) return;
       const w=(a.submittedAt&&a.submittedAt.seconds)||0;
@@ -8647,7 +8713,7 @@ async function loadToppers(){
       g.rows.push({name:stu.name,offsite:a.atCentre===false,timeSec:attemptTimeSec(a),durMin:a.durationMin||null,centre:tpCentreOf(a,stu),cls:stu.class,qs:c+wr+sk,att,correct:c,wrong:wr,skipped:sk,
         score:a.score||0,total:a.total||0,acc:att?c/att*100:null,when:w,
         bySub:(a.bySubject&&Object.keys(a.bySubject).length)?a.bySubject:null,
-        order:a.questionOrder||null,ans:a.answers||null,exam:a.exam||g.exam});
+        aid:a.id,exam:a.exam||g.exam});
     });
     let list=Object.keys(groups).map(k=>groups[k]).filter(g=>g.rows.length||(g.dq||[]).length).sort((x,y)=>y.when-x.when);
     list.forEach(g=>{
@@ -8662,14 +8728,26 @@ async function loadToppers(){
     // papers written before subject marks were recorded: work them back out from the questions,
     // fetching each test's questions once however many students sat it
     for(const g of list){
-      const need=g.rows.filter(r=>!r.bySub&&r.order&&r.order.length);
+      const need=g.rows.filter(r=>!r.bySub&&r.aid);
       if(need.length){
-        const qmap=await qMapForTest(g.id,[...new Set(need[0].order)]);
-        need.forEach(r=>{ r.bySub=subjectMarksFrom({exam:r.exam,questionOrder:r.order,answers:r.ans},qmap); });
+        /* the answers are no longer held in memory, so only the handful of papers actually
+           on this list are read back */
+        const full=[];
+        for(const r of need){
+          try{
+            const d=await db.collection("attempts").doc(r.aid).get();
+            const a=d.exists?d.data():null;
+            if(a&&a.questionOrder&&a.questionOrder.length) full.push({r:r,a:a});
+          }catch(e){}
+        }
+        if(full.length){
+          const qmap=await qMapForTest(g.id,[...new Set(full[0].a.questionOrder)]);
+          full.forEach(x=>{ x.r.bySub=subjectMarksFrom({exam:x.r.exam,questionOrder:x.a.questionOrder,answers:x.a.answers},qmap); });
+        }
       }
       const seen=new Set(); g.rows.forEach(r=>{ if(r.bySub) Object.keys(r.bySub).forEach(x=>seen.add(x)); });
       g.subjects=sortSubjects([...seen]);
-      g.rows.forEach(r=>{ delete r.order; delete r.ans; });      // not needed once the marks are worked out
+      g.rows.forEach(r=>{ delete r.aid; });                      // not needed once the marks are worked out
     }
     const range=(val("tpFrom")||val("tpTo"))?`${val("tpFrom")?new Date(val("tpFrom")+"T00:00:00").toLocaleDateString():"start"} → ${val("tpTo")?new Date(val("tpTo")+"T00:00:00").toLocaleDateString():"today"}`:"";
     const meta={cls:clsF?clsLabel(clsF):"Class 11 & 12",range,centre:ME.role==="master"?(centreF?centreName(centreF):"All centres"):centreName(ME.centreId)};
