@@ -1122,7 +1122,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: clear out whole files"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: put it right in the paper"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -1682,63 +1682,80 @@ function qdbRender(stillReading){
    typed value, the solution, and how it is filed — all of it, on the question itself, so a wrong
    answer key or a typo in a chapter does not have to be chased through the Review queue. The
    change applies everywhere the question is used, including papers already built from it. */
-function qdbEdit(){
-  const q=QDB.one; if(!q) return;
-  const numeric=isNumericQ(q), n=Math.max(4,optCount(q));
-  const chapters=[...new Set(QDB.rows.map(r=>r.topic).filter(Boolean))].sort();
-  if(q.topic&&chapters.indexOf(q.topic)<0) chapters.push(q.topic);
-  el("qdOne").innerHTML=`
+/* One question editor, used from two places: the database screen and the paper builder. Every
+   box's id is built from a prefix, so the same form can be open in the builder without writing
+   into the database screen's boxes. */
+function qEditorHTML(p,q,chapters,buttons){
+  const numeric=isNumericQ(q);
+  const subs=(subjectsForTag(q.exam)||[]).slice();
+  if(q.subject&&subs.indexOf(q.subject)<0) subs.push(q.subject);
+  return `
     <p class="muted" style="font-size:12.5px;margin-top:0">Equations are written between $ signs — leave those alone unless you are fixing one. A change here applies to this question everywhere it is used.</p>
-    <label>Question</label><textarea id="qeText" rows="4">${esc(q.text||"")}</textarea>
-    ${imgPickerHTML("qeText","the question")}
-    <label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" id="qeNumeric" style="width:auto" ${numeric?"checked":""} onchange="qdbNumericToggle()"/> The student types the answer (no choices)</label>
-    <div id="qeNumRow" style="display:${numeric?"block":"none"}"><label>Correct value</label>
-      <input id="qeNumAns" style="max-width:240px;font-family:'Courier New',monospace" value="${esc(q.numAnswer===undefined||q.numAnswer===null?"":String(q.numAnswer))}"/></div>
-    <div id="qeOptRows" style="display:${numeric?"none":"block"}">
+    <label>Question</label><textarea id="${p}Text" rows="4">${esc(q.text||"")}</textarea>
+    ${imgPickerHTML(p+"Text","the question")}
+    <label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" id="${p}Numeric" style="width:auto" ${numeric?"checked":""} onchange="qEditorNumericToggle('${p}')"/> The student types the answer (no choices)</label>
+    <div id="${p}NumRow" style="display:${numeric?"block":"none"}"><label>Correct value</label>
+      <input id="${p}NumAns" style="max-width:240px;font-family:'Courier New',monospace" value="${esc(q.numAnswer===undefined||q.numAnswer===null?"":String(q.numAnswer))}"/></div>
+    <div id="${p}OptRows" style="display:${numeric?"none":"block"}">
       ${[0,1,2,3,4].map(k=>`<label>Option ${optLetter(k)}${k===4?' <span class="muted" style="font-weight:400">— only if this question has five</span>':''}</label>
-        <div class="row"><input id="qeOpt${k}" style="flex:1" value="${esc((q.options||[])[k]||"")}"/>
-          <label style="margin:0;display:flex;gap:5px;align-items:center"><input type="radio" name="qeCorrect" value="${k}" style="width:auto" ${k===q.correct?"checked":""}/> correct</label></div>
-        ${imgPickerHTML("qeOpt"+k,"option "+optLetter(k))}`).join("")}
+        <div class="row"><input id="${p}Opt${k}" style="flex:1" value="${esc((q.options||[])[k]||"")}"/>
+          <label style="margin:0;display:flex;gap:5px;align-items:center"><input type="radio" name="${p}Correct" value="${k}" style="width:auto" ${k===q.correct?"checked":""}/> correct</label></div>
+        ${imgPickerHTML(p+"Opt"+k,"option "+optLetter(k))}`).join("")}
     </div>
-    <label>Solution</label><textarea id="qeSol" rows="5">${esc(q.solution||"")}</textarea>
-    ${imgPickerHTML("qeSol","the solution")}
+    <label>Solution</label><textarea id="${p}Sol" rows="5">${esc(q.solution||"")}</textarea>
+    ${imgPickerHTML(p+"Sol","the solution")}
     <hr class="sep"/>
     <div class="grid cols-3">
-      <div><label>Subject</label><select id="qeSubject">${(subjectsForTag(q.exam)||[]).concat(q.subject&&(subjectsForTag(q.exam)||[]).indexOf(q.subject)<0?[q.subject]:[]).map(s=>`<option${s===q.subject?" selected":""}>${esc(s)}</option>`).join("")}</select></div>
-      <div><label>Chapter</label><input id="qeTopic" list="qeChapList" value="${esc(q.topic||"")}" autocomplete="off"/><datalist id="qeChapList">${chapters.map(c=>`<option value="${esc(c)}"></option>`).join("")}</datalist></div>
-      <div><label>Level</label><select id="qeDiff">${DIFFICULTIES.map(d=>`<option${d===q.difficulty?" selected":""}>${esc(d)}</option>`).join("")}</select></div>
+      <div><label>Subject</label><select id="${p}Subject">${subs.map(x=>`<option${x===q.subject?" selected":""}>${esc(x)}</option>`).join("")}</select></div>
+      <div><label>Chapter</label><input id="${p}Topic" list="${p}ChapList" value="${esc(q.topic||"")}" autocomplete="off"/><datalist id="${p}ChapList">${(chapters||[]).map(c=>`<option value="${esc(c)}"></option>`).join("")}</datalist></div>
+      <div><label>Level</label><select id="${p}Diff">${DIFFICULTIES.map(d=>`<option${d===q.difficulty?" selected":""}>${esc(d)}</option>`).join("")}</select></div>
     </div>
-    <div class="msg" id="qeMsg"></div>
-    <div class="row end" style="gap:8px;margin-top:14px">
-      <button class="btn ghost" onclick="qdbView('${q.id}')">Cancel</button>
-      <button class="btn" id="qeSave" onclick="qdbEditSave()">Save the change</button></div>`;
-  if(el("qdEditBtn")) el("qdEditBtn").style.display="none";
-  initFieldPics(["qeText","qeOpt0","qeOpt1","qeOpt2","qeOpt3","qeOpt4","qeSol"]);
+    <div class="msg" id="${p}Msg"></div>
+    ${buttons}`;
 }
-function qdbNumericToggle(){
-  const on=el("qeNumeric").checked;
-  el("qeNumRow").style.display=on?"block":"none";
-  el("qeOptRows").style.display=on?"none":"block";
+function qEditorIds(p){ return [p+"Text",p+"Opt0",p+"Opt1",p+"Opt2",p+"Opt3",p+"Opt4",p+"Sol"]; }
+function qEditorNumericToggle(p){
+  const on=el(p+"Numeric")&&el(p+"Numeric").checked;
+  if(el(p+"NumRow")) el(p+"NumRow").style.display=on?"block":"none";
+  if(el(p+"OptRows")) el(p+"OptRows").style.display=on?"none":"block";
 }
-async function qdbEditSave(){
-  const q=QDB.one; if(!q) return;
-  const numeric=el("qeNumeric")&&el("qeNumeric").checked;
-  const text=val("qeText").trim();
-  if(!text) return setMsg("qeMsg","A question needs its wording.","err");
-  const numAnswer=numeric?parseNumAnswer(val("qeNumAns")):null;
-  if(numeric&&numAnswer===null) return setMsg("qeMsg","Type the correct value (for example 12.5 or −4).","err");
+/* Reads the boxes back: either the change to save, or the one thing that is wrong with it. */
+function qEditorRead(p){
+  const numeric=el(p+"Numeric")&&el(p+"Numeric").checked;
+  const text=val(p+"Text").trim();
+  if(!text) return {err:"A question needs its wording."};
+  const numAnswer=numeric?parseNumAnswer(val(p+"NumAns")):null;
+  if(numeric&&numAnswer===null) return {err:"Type the correct value (for example 12.5 or −4)."};
   let options=["","","",""], correct=null;
   if(!numeric){
-    options=trimOptions([0,1,2,3,4].map(k=>val("qeOpt"+k).trim()));
-    if(options.slice(0,4).some(o=>!o)) return setMsg("qeMsg","All four choices need their text.","err");
-    const picked=document.querySelector("input[name=qeCorrect]:checked");
+    options=trimOptions([0,1,2,3,4].map(k=>val(p+"Opt"+k).trim()));
+    if(options.slice(0,4).some(o=>!o)) return {err:"All four choices need their text."};
+    const picked=document.querySelector("input[name="+p+"Correct]:checked");
     correct=picked?parseInt(picked.value):null;
-    if(correct==null) return setMsg("qeMsg","Mark which choice is the correct one.","err");
-    if(correct>=options.length||!options[correct]) return setMsg("qeMsg","The choice marked correct is empty — type it in, or mark a different one.","err");
+    if(correct==null) return {err:"Mark which choice is the correct one."};
+    if(correct>=options.length||!options[correct]) return {err:"The choice marked correct is empty — type it in, or mark a different one."};
   }
-  const upd={text,options,correct,answerType:numeric?"numeric":"mcq",numAnswer,numerical:!!numeric,
-    solution:val("qeSol").trim(),subject:val("qeSubject"),topic:val("qeTopic").trim()||val("qeSubject"),
-    difficulty:val("qeDiff")};
+  return {upd:{text,options,correct,answerType:numeric?"numeric":"mcq",numAnswer,numerical:!!numeric,
+    solution:val(p+"Sol").trim(),subject:val(p+"Subject"),topic:val(p+"Topic").trim()||val(p+"Subject"),
+    difficulty:val(p+"Diff")}};
+}
+function qdbEdit(){
+  const q=QDB.one; if(!q) return;
+  const chapters=[...new Set(QDB.rows.map(r=>r.topic).filter(Boolean))].sort();
+  if(q.topic&&chapters.indexOf(q.topic)<0) chapters.push(q.topic);
+  el("qdOne").innerHTML=qEditorHTML("qe",q,chapters,
+    `<div class="row end" style="gap:8px;margin-top:14px">
+      <button class="btn ghost" onclick="qdbView('${q.id}')">Cancel</button>
+      <button class="btn" id="qeSave" onclick="qdbEditSave()">Save the change</button></div>`);
+  if(el("qdEditBtn")) el("qdEditBtn").style.display="none";
+  initFieldPics(qEditorIds("qe"));
+}
+function qdbNumericToggle(){ qEditorNumericToggle("qe"); }
+async function qdbEditSave(){
+  const q=QDB.one; if(!q) return;
+  const R=qEditorRead("qe");
+  if(R.err) return setMsg("qeMsg",R.err,"err");
+  const upd=R.upd;
   setBtn("qeSave",true,"Saving…");
   try{
     await db.collection("questions").doc(q.id).update(upd);
@@ -4726,7 +4743,7 @@ const TEST_TYPES=[
    note:"The whole syllabus. The number from each subject is filled in to the exam's own pattern, and the duration with it — change either if you want."}
 ];
 function testTypeNote(id){ const t=TEST_TYPES.find(x=>x.id===id); return t?t.note:""; }
-let BT={sel:[],pool:[],shown:60,loaded:false,hidden:0,src:"file",
+let BT={sel:[],pool:[],shown:60,loaded:false,hidden:0,src:"file",editing:null,
         type:"chapter",chaps:new Set(),chapList:[],mix:{},diffs:new Set()};
 function openBankTest(src){
   const P=poolInfo(src||"file");
@@ -4771,6 +4788,7 @@ function openBankTest(src){
         </div>
       </div>
       <div id="btSel" style="max-height:30vh;overflow:auto;margin-top:8px"></div>
+      <div id="btEdit" style="display:none;border-top:1px solid var(--line);margin-top:10px;padding-top:10px"></div>
     </div>
     <div class="card" style="padding:12px">
       <div style="font-weight:600;margin-bottom:6px">③ The paper</div>
@@ -4789,7 +4807,7 @@ function openBankTest(src){
     <div class="row end" style="margin-top:16px;gap:8px"><button class="btn ghost" onclick="closeModal()">Cancel</button>
       <button class="btn ghost" id="btDraftBtn" onclick="btCreate(true)">📝 Keep as a draft</button>
       <button class="btn" id="btSaveBtn" onclick="btCreate(false)">Create &amp; schedule</button></div>`,true);
-  BT={sel:[],pool:[],shown:60,loaded:false,hidden:0,src:P.key,
+  BT={sel:[],pool:[],shown:60,loaded:false,hidden:0,src:P.key,editing:null,
       type:"chapter",chaps:new Set(),chapList:[],mix:{},diffs:new Set()};
   btExamChanged();
   btTypeChanged();
@@ -5102,6 +5120,60 @@ function btMoveSel(i,dir){
 }
 function btShuffleSel(){ if(BT.sel.length<2) return; shuffle(BT.sel); btRenderSel(); }
 function btClearSel(){ if(!BT.sel.length) return; BT.sel=[]; setMsg("btMsg","","ok"); btRenderSel(); btRenderPool(); }
+/* Putting a question right without leaving the paper. The rows in the list are the short
+   version — no choices, no solution — so the whole question is fetched before it is shown. */
+function btEditCancel(){
+  BT.editing=null;
+  const box=el("btEdit"); if(box){ box.innerHTML=""; box.style.display="none"; }
+}
+async function btEditQ(i){
+  const x=BT.sel[i]; if(!x) return;
+  const box=el("btEdit"); if(!box) return;
+  if(BT.editing===x.id) return btEditCancel();
+  BT.editing=x.id;
+  box.style.display="";
+  box.innerHTML=`<p class="muted" style="margin:0">Reading the whole question…</p>`;
+  btRenderSel();
+  try{
+    const d=await db.collection("questions").doc(x.id).get();
+    if(!d.exists) throw new Error("this question is no longer in the database");
+    const q=Object.assign({id:x.id},d.data());
+    if(BT.editing!==x.id) return;
+    const chapters=[...new Set((BT.pool||[]).map(r=>r.topic).filter(Boolean))].sort();
+    if(q.topic&&chapters.indexOf(q.topic)<0) chapters.push(q.topic);
+    box.innerHTML=`<div style="font-weight:600;margin-bottom:6px">✎ Question ${i+1} of the paper</div>`
+      +qEditorHTML("bq",q,chapters,
+        `<div class="row end" style="gap:8px;margin-top:14px">
+          <button class="btn ghost" onclick="btEditCancel()">Cancel</button>
+          <button class="btn" id="bqSave" onclick="btEditSave('${x.id}')">Save the change</button></div>`);
+    initFieldPics(qEditorIds("bq"));
+    if(box.scrollIntoView) box.scrollIntoView({block:"nearest"});
+  }catch(e){ box.innerHTML=errBox(e); }
+}
+async function btEditSave(id){
+  const x=(BT.sel||[]).find(q=>q.id===id); if(!x) return;
+  const R=qEditorRead("bq");
+  if(R.err) return setMsg("bqMsg",R.err,"err");
+  const upd=R.upd;
+  setBtn("bqSave",true,"Saving…");
+  try{
+    await db.collection("questions").doc(id).update(upd);
+    /* the row in the list and the row in the pool are the same object, so one assignment
+       puts both right; the database screen is told to read itself again */
+    Object.assign(x,{text:withoutPictures(upd.text),subject:upd.subject,topic:upd.topic,
+      difficulty:upd.difficulty,correct:upd.correct,answerType:upd.answerType,
+      numAnswer:upd.numAnswer,numerical:upd.numerical});
+    if(typeof qdbForget==="function") qdbForget();
+    btEditCancel();
+    btRenderSel(); btFillChaps(); btFillChapMulti(); btRenderMix(); btRenderPool();
+    setMsg("btMsg","✓ Question changed. The change applies to it everywhere — in the database and in any paper already built from it.","ok");
+  }catch(e){
+    setMsg("bqMsg",/permission|insufficient|denied/i.test(errMsg(e))
+      ? "This question was uploaded by another centre, so the shared copy can't be changed from here."
+      : errMsg(e),"err");
+    setBtn("bqSave",false,"Save the change");
+  }
+}
 function btRenderSel(){
   const n=BT.sel.length;
   if(el("btSelCount")){
@@ -5109,10 +5181,12 @@ function btRenderSel(){
     el("btSelCount").innerHTML=n?`${n} question${n===1?"":"s"} <span class="muted" style="font-weight:400">(${Object.keys(bySubj).map(s=>esc(s)+" "+bySubj[s]).join(" · ")})</span>`:"nothing yet";
   }
   const box=el("btSel"); if(!box) return;
-  box.innerHTML=n?BT.sel.map((x,i)=>`<div class="row" style="gap:8px;align-items:center;border-bottom:1px solid var(--line);padding:6px 2px">
+  if(BT.editing&&!BT.sel.some(x=>x.id===BT.editing)) btEditCancel();
+  box.innerHTML=n?BT.sel.map((x,i)=>`<div class="row" style="gap:8px;align-items:center;border-bottom:1px solid var(--line);padding:6px 2px;${x.id===BT.editing?"background:#f4f1e8":""}">
       <b style="width:32px;flex:none">${i+1}.</b>
       <div class="grow" style="font-size:13px;min-width:0">${fmtMath(truncate(oneLine(x.text),130),x.subject)}
         <div class="muted" style="font-size:11.5px">${esc(x.subject||"")} · ${esc(x.topic||"—")} · class ${esc(x.class||"")} · ${esc(x.difficulty||"")} · answer ${btAnsLabel(x)}</div></div>
+      <button class="btn ghost sm" style="width:auto;flex:none" onclick="btEditQ(${i})" title="Change this question">✎</button>
       <button class="btn ghost sm" style="width:auto;flex:none" onclick="btMoveSel(${i},-1)" title="Move up">↑</button>
       <button class="btn ghost sm" style="width:auto;flex:none" onclick="btMoveSel(${i},1)" title="Move down">↓</button>
       <button class="btn ghost sm danger" style="width:auto;flex:none" onclick="btDrop(${i})" title="Take out of the paper">✕</button></div>`).join("")
