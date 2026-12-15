@@ -351,6 +351,7 @@ body.rotate-ok #rotateAsk{display:none!important}
     <button class="btn ghost sm" style="color:#fff;border-color:rgba(255,255,255,.5)" onclick="openLogTables()">📊<span class="lt-txt"> Log Tables</span></button>
     <div class="timer" id="examTimer">--:--</div>
     <button class="btn gold sm" id="submitBtn" onclick="confirmSubmit()">Submit test</button></div>
+  <div id="examAuthWarn" style="display:none;background:#822f22;color:#fff;font-size:12.5px;padding:6px 10px;text-align:center;line-height:1.4">This phone has been signed out of your account. <b>Your answers are safe</b> — carry on writing. Sign in again before you hand the paper in.</div>
   <div class="subject-tabs" id="subjectTabs" style="display:none"></div>
   </div>
   <div class="rotate-ask" id="rotateAsk"><div>
@@ -980,12 +981,28 @@ async function doChangePassword(){
     setMsg("cpMsg",m,"err"); setBtn("cpBtn",false,"Update password");
   }
 }
+/* A paper that is still open is not interrupted by a sign-in that slipped: the questions stay
+   on the screen and a line appears at the top of them. */
+function examAuthLost(){
+  if(!(EXAM&&EXAM.live)) return;
+  const b=el("examAuthWarn"); if(b) b.style.display="block";
+}
 auth.onAuthStateChanged(async user=>{
-  if(!user){ showLogin(); return; }
+  if(!user){ examAuthLost(); showLogin(); return; }
   try{
     const snap=await db.collection("users").doc(user.uid).get();
     if(!snap.exists){ authMsg("No profile found. Ask your centre admin to add you.","err"); setBtn("loginBtn",false,"Sign in"); await auth.signOut(); return; }
-    ME={uid:user.uid, email:user.email, ...snap.data()}; enterApp();
+    const prof=snap.data();
+    /* An account the office has switched off is turned away here, before anything of the
+       portal is built. Nothing about the student is deleted — their login, their password and
+       all of their past papers stay exactly as they were. */
+    if(prof.disabled&&prof.role!=="master"){
+      await auth.signOut();
+      authMsg("CONTACT ADMINISTRATOR FOR ACCOUNT ACCESS","err");
+      setBtn("loginBtn",false,"Sign in");
+      return;
+    }
+    ME={uid:user.uid, email:user.email, ...prof}; enterApp();
   }catch(e){ authMsg("Could not load profile: "+e.message,"err"); setBtn("loginBtn",false,"Sign in"); }
 });
 function showLogin(){ ME=null; el("app").style.display="none"; el("authWrap").style.display="grid"; setBtn("loginBtn",false,"Sign in"); }
@@ -996,6 +1013,19 @@ async function enterApp(){
   await loadSendMarksAccessFlag();
   if(ME.role!=="student"){ needPdf().catch(()=>{}); needWord().catch(()=>{}); }  // quietly, in the background
   buildNav(); loadSyllabus(); go(navFor()[0].id);
+  { const b=el("examAuthWarn"); if(b) b.style.display="none"; }
+  /* signed back in with a paper waiting to go: put it back on the screen and send it */
+  if(EXAM&&EXAM.live&&EXAM.pendingSubmit){
+    const p=EXAM.pendingSubmit; EXAM.pendingSubmit=null;
+    if(EXAM.who&&EXAM.who.uid&&EXAM.who.uid!==ME.uid){
+      warnModal("A different account","The paper on this phone was being written by somebody else, so it cannot be handed in from this account. Sign in as that student again.");
+    }else{
+      el("examScreen").style.display="block"; document.body.style.overflow="hidden";
+      EXAM.sending=false;
+      setTimeout(()=>submitExam(p.auto,p.disqualify),300);
+      return;
+    }
+  }
   // a test interrupted by a reload is picked up straight away
   if(ME.role==="student") resumeSavedExam().catch(e=>console.error("resume failed",e));
 }
@@ -1122,7 +1152,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: toppers opens on a phone"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: switched off until you say so"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -7969,7 +7999,7 @@ function pageCentreUpdates(){
     <p class="page-sub">Every student added or removed, and every paper created, scheduled or deleted — with who did it and when, across all six centres.</p>
     <div class="grid cols-2" style="max-width:640px">
       <div><label>Centre</label><select id="cuCentre" onchange="loadCentreUpdates()"><option value="">All centres</option>${CENTRES.map(c=>`<option value="${c.id}">${c.name}</option>`).join("")}</select></div>
-      <div><label>Action</label><select id="cuAction" onchange="loadCentreUpdates()"><option value="">All actions</option><option value="student_added">Student added</option><option value="students_bulk_added">Bulk upload</option><option value="student_deleted">Student deleted</option><option value="students_promoted">Promoted to Class 12</option><option value="student_password_reset">Password reset</option><option value="practice_toggled">Practice access changed</option>
+      <div><label>Action</label><select id="cuAction" onchange="loadCentreUpdates()"><option value="">All actions</option><option value="student_added">Student added</option><option value="students_bulk_added">Bulk upload</option><option value="student_deleted">Student deleted</option><option value="students_promoted">Promoted to Class 12</option><option value="student_password_reset">Password reset</option><option value="student_disabled">Student disabled</option><option value="student_enabled">Student enabled</option><option value="practice_toggled">Practice access changed</option>
         <option value="draft_created">Draft paper created</option><option value="paper_finalised">Paper saved as final</option>
         <option value="test_created">Test created &amp; scheduled</option><option value="test_updated">Test rescheduled / edited</option>
         <option value="test_deleted">Test deleted</option><option value="draft_deleted">Draft deleted</option></select></div>
@@ -7979,7 +8009,7 @@ function pageCentreUpdates(){
 }
 function cuActionLabel(a){ return {centre_network_enforce:"📶 “Tests only at the centre” changed",centre_network_registered:"📶 Centre connection registered",sendmarks_toggled:"✉ Send marks access changed",draft_created:"📝 Draft paper created",paper_finalised:"📄 Paper saved as final",
   test_created:"🗓 Test created & scheduled",test_updated:"✏ Test rescheduled / edited",test_deleted:"🗑 Test deleted",draft_deleted:"🗑 Draft deleted",
-  students_bulk_deleted:"🗑 Bulk deleted",students_merged:"👥 Duplicate merged",student_added:"➕ Added",students_bulk_added:"⬆ Bulk added",student_deleted:"✕ Deleted",students_promoted:"🎓 Promoted to Class 12",student_password_reset:"🔑 Password reset",practice_toggled:"🔁 Practice access changed"}[a]||a; }
+  students_bulk_deleted:"🗑 Bulk deleted",students_merged:"👥 Duplicate merged",student_added:"➕ Added",students_bulk_added:"⬆ Bulk added",student_deleted:"✕ Deleted",students_promoted:"🎓 Promoted to Class 12",student_password_reset:"🔑 Password reset",practice_toggled:"🔁 Practice access changed",student_disabled:"⛔ Student disabled",student_enabled:"✓ Student enabled"}[a]||a; }
 async function loadCentreUpdates(){
   const centreF=val("cuCentre"),actionF=val("cuAction");
   el("cuList").innerHTML=`<div class="muted">Loading…</div>`;
@@ -8008,9 +8038,9 @@ async function loadStudents(){
     const snap=await q.limit(300).get();
     el("stuList").innerHTML=snap.empty?emptyState("No students yet","Add your first student above.")
       :tableHTML(["Name","Login ID","Password","Class","Stream","Centre","Parent WhatsApp",""],
-        snap.docs.map(d=>{const s=d.data();return [`<b>${esc(s.name)}</b>`,`<span class="idfont">${esc(s.loginId||s.email||"—")}</span>`,`<span class="idfont">${esc(s.pw||"—")}</span>`,"Class "+s.class,s.stream||"—",centreName(s.centreId),
+        snap.docs.map(d=>{const s=d.data();return [`<b>${esc(s.name)}</b>${disabledTag(s)}`,`<span class="idfont">${esc(s.loginId||s.email||"—")}</span>`,`<span class="idfont">${esc(s.pw||"—")}</span>`,"Class "+s.class,s.stream||"—",centreName(s.centreId),
           s.parentPhone?`<span class="idfont">${esc(s.parentPhone)}</span>`:`<span class="muted">—</span>`,
-          `<button class="btn ghost sm" onclick='printStudentSlip("${d.id}")'>🖨 Slip</button> <button class="btn ghost sm" onclick='openEditStudent("${d.id}")'>Details</button> <button class="btn ghost sm" onclick='openResetPassword("${d.id}","${esc(s.name)}")'>Reset password</button> <button class="btn ghost sm danger" onclick="delStudent('${d.id}')">Delete</button>`];}));
+          `<button class="btn ghost sm" onclick='printStudentSlip("${d.id}")'>🖨 Slip</button> <button class="btn ghost sm" onclick='openEditStudent("${d.id}")'>Details</button> <button class="btn ghost sm" onclick='openResetPassword("${d.id}","${esc(s.name)}")'>Reset password</button> ${disableBtn(d.id,s)} <button class="btn ghost sm danger" onclick="delStudent('${d.id}')">Delete</button>`];}));
   }catch(e){ el("stuList").innerHTML=errBox(e); }
 }
 // Master can correct a student's class or course (e.g. a PCM student who is really PCMB)
@@ -8138,6 +8168,39 @@ async function doResetPassword(uid){
     setTimeout(()=>{closeModal(); loadStudents();},1600);
   }catch(e){ setMsg("rpMsg",errMsg(e),"err"); setBtn("rpBtn",false,"Reset password"); }
 }
+/* Switching a student off stops them signing in and nothing else. Their login, their
+   password and every paper they have written stay where they are, and the same button
+   switches them back on. */
+function studentIsOff(s){ return !!(s&&s.disabled); }
+function disabledTag(s){ return studentIsOff(s)
+  ? ` <span class="tag" style="background:#f3e2de;color:#822f22">⛔ Disabled</span>` : ""; }
+function disableBtn(uid,s,size){
+  const off=studentIsOff(s), sm=size===false?"":" sm";
+  return off
+    ? `<button class="btn ghost${sm}" onclick="setStudentDisabled('${uid}',false)">✓ Enable student</button>`
+    : `<button class="btn ghost${sm} danger" onclick="setStudentDisabled('${uid}',true)">⛔ Disable student</button>`;
+}
+async function setStudentDisabled(uid,off){
+  let stu=null;
+  try{ const snap=await db.collection("users").doc(uid).get(); stu=snap.exists?snap.data():null; }
+  catch(e){ return alert("Could not read that student: "+errMsg(e)); }
+  if(!stu) return alert("That student is no longer in the list.");
+  const go=async()=>{
+    try{
+      await db.collection("users").doc(uid).update({disabled:!!off,
+        disabledAt:off?firebase.firestore.FieldValue.serverTimestamp():null,
+        disabledBy:off?((ME&&(ME.name||ME.email))||""):null});
+      logCentreUpdate(off?"student_disabled":"student_enabled",stu.centreId,
+        {studentName:stu.name,loginId:stu.loginId||""});
+      const cached=(SS_STUDENTS||[]).find(x=>x.id===uid); if(cached) cached.disabled=!!off;
+      if(el("stuList")) loadStudents();
+      if(el("ssResult")&&cached) ssSelectStudent(uid);
+    }catch(e){ alert("Could not change this student: "+errMsg(e)); }
+  };
+  if(!off) return go();
+  confirmModal(`Disable ${stu.name}? They will not be able to sign in until you switch them back on.`,
+    go,"Yes, disable");
+}
 async function delStudent(uid){
   if(!await askDelete("Delete this student?","They lose access and disappear from the list. Their past results are kept unless removed separately.","Yes, delete the student")) return;
   try{
@@ -8193,8 +8256,11 @@ async function ssSelectStudent(uid){
       if(!lastPractice && a.isPractice) lastPractice=a.submittedAt;
     });
     el("ssResult").innerHTML=`<div class="card" style="max-width:640px">
-      <h3 style="margin:0 0 12px">${esc(stu.name)}</h3>
+      <h3 style="margin:0 0 12px">${esc(stu.name)}${disabledTag(stu)}</h3>
       ${tableHTML(["Field","Value"],[
+        ["Account",studentIsOff(stu)
+          ? `<b style="color:var(--danger)">Disabled — cannot sign in</b>`
+          : `<b style="color:#15643a">Active</b>`],
         ["Login ID",esc(stu.loginId||stu.email||"—")],
         ["Password",esc(stu.pw||"—")],
         ["Class",esc("Class "+(stu.class||"—"))],
@@ -8208,6 +8274,7 @@ async function ssSelectStudent(uid){
         <button class="btn ghost sm" onclick='openEditStudent("${uid}")'>✎ ${ME.role==="master"?"Name / class / course":"Edit name"}</button>
         <button class="btn ghost sm" onclick='openResetPassword("${uid}","${esc(stu.name)}")'>Reset password</button>
         <button class="btn gold sm" onclick='downloadReportCard("${uid}")'>⤓ Report card</button>
+        ${disableBtn(uid,stu)}
         <button class="btn ghost sm danger" onclick="delStudent('${uid}')">Delete student</button>
       </div></div>`;
   }catch(e){ el("ssResult").innerHTML=errBox(e); }
@@ -8577,7 +8644,7 @@ function pageToppers(){
     <div class="card" style="max-width:680px">
       <div class="grid cols-2">
         <div><label>Class</label><select id="tpClass" onchange="tpFillTests()"><option value="">Both 11 &amp; 12</option><option value="11">Class 11</option><option value="12">Class 12</option></select></div>
-        <div><label>Centre</label>${ME.role==="master"?`<select id="tpCentre" onchange="tpFillTests()"><option value="">All centres</option>${CENTRES.map(c=>`<option value="${c.id}">${c.name}</option>`).join("")}</select>`:`<input value="${centreName(ME.centreId)}" disabled/>`}</div>
+        <div><label>Centre</label><select id="tpCentre" onchange="tpFillTests()"><option value="">All centres</option>${CENTRES.map(c=>`<option value="${c.id}">${c.name}</option>`).join("")}</select></div>
         <div><label>Show top</label><select id="tpTopN"><option value="10">Top 10</option><option value="20">Top 20</option><option value="50">Top 50</option><option value="all">All ranked students</option></select></div>
       </div>
       <div class="grid cols-2">
@@ -8593,10 +8660,12 @@ function pageToppers(){
       </div>
     </div>
     <div id="tpResults" style="margin-top:18px"></div>`);
+  /* a centre head opens on their own centre — the whole institute is one choice away */
+  { const c=el("tpCentre"); if(c&&ME.role!=="master") c.value=ME.centreId||""; }
   tpFillTests();
 }
 // every scheduled test that has at least one attempt matching the filters above
-let TP_ATTEMPTS=null,TP_STUDENTS=null;
+let TP_ATTEMPTS=null,TP_STUDENTS=null,TP_TESTCLASS=null;
 /* This screen used to ask for every attempt ever written, whole, and hold the lot in one
    array. An attempt carries the answer the student gave to each question and the order the
    paper put them in, which is nearly all of its size; a year of them is hundreds of
@@ -8608,7 +8677,8 @@ function tpSlimAttempt(id,a){
   a=a||{};
   const by=(a.bySubject&&Object.keys(a.bySubject).length)?a.bySubject:null;
   const o={id:id,testId:a.testId||"",testTitle:a.testTitle||"",exam:a.exam||"",
-    studentUid:a.studentUid||"",centreId:a.centreId||"",atCentre:a.atCentre,
+    studentUid:a.studentUid||"",studentName:a.studentName||"",studentClass:a.studentClass||"",
+    centreId:a.centreId||"",atCentre:a.atCentre,
     submittedAt:{seconds:(a.submittedAt&&a.submittedAt.seconds)||0},
     startedAt:{seconds:(a.startedAt&&a.startedAt.seconds)||0},
     timeTakenSec:(typeof a.timeTakenSec==="number")?a.timeTakenSec:null,
@@ -8634,11 +8704,19 @@ async function tpReadPaged(query,slim,onEach){
   }
   return n;
 }
-function tpForget(){ TP_ATTEMPTS=null; TP_STUDENTS=null; }
+function tpForget(){ TP_ATTEMPTS=null; TP_STUDENTS=null; TP_TESTCLASS=null; }
 async function tpLoadData(onCount){
+  if(!TP_TESTCLASS){
+    /* which class each paper was set for, so a student from another centre can still be put
+       under the right one without reading that centre's student records */
+    const m={};
+    try{ await tpReadPaged(db.collection("tests"),
+      (id,t)=>({id:id,cls:(t&&t.class)||""}),x=>{ m[x.id]=x.cls; }); }catch(e){}
+    TP_TESTCLASS=m;
+  }
   if(!TP_ATTEMPTS){
-    let aq=db.collection("attempts").where("isPractice","==",false);
-    if(ME.role==="admin") aq=aq.where("centreId","==",ME.centreId);
+    /* the ranking covers the whole institute, so every centre head sees every centre */
+    const aq=db.collection("attempts").where("isPractice","==",false);
     const rows=[];
     await tpReadPaged(aq,tpSlimAttempt,x=>{ rows.push(x); if(onCount) onCount(rows.length); });
     TP_ATTEMPTS=rows;
@@ -8656,15 +8734,28 @@ async function tpLoadData(onCount){
 function tpCentreOf(a,stu){ return a.centreId||(stu&&stu.centreId)||""; }
 function tpFilters(){
   return {cls:val("tpClass"),
-          centre:ME.role==="master"?val("tpCentre"):ME.centreId,
+          centre:val("tpCentre"),
           from:val("tpFrom")?new Date(val("tpFrom")+"T00:00:00").getTime()/1000:null,
           to:val("tpTo")?new Date(val("tpTo")+"T23:59:59").getTime()/1000:null};
 }
 // returns the student when this attempt belongs in the list, otherwise null
+/* Who sat this paper. A login reads the student's own record only for its own centre — the
+   head office reads them all — so for any other centre the attempt itself is used: it carries
+   the name and the centre it was written at, and the class comes from the paper that was set.
+   Names and marks, nothing else; a centre head still cannot see another centre's student
+   records, their phone numbers or their parents'. */
+function tpStudentOf(a){
+  const stu=TP_STUDENTS?TP_STUDENTS[a.studentUid]:null;
+  if(stu) return stu;
+  if(!a||!a.studentName) return null;
+  return {id:a.studentUid,name:a.studentName,centreId:a.centreId||"",
+          class:a.studentClass||(TP_TESTCLASS&&TP_TESTCLASS[a.testId])||""};
+}
 function tpKeep(a,f){
   if(!a||!a.testId) return null;
-  const stu=TP_STUDENTS?TP_STUDENTS[a.studentUid]:null; if(!stu) return null;
-  if(f.cls&&stu.class!==f.cls) return null;
+  const stu=tpStudentOf(a); if(!stu) return null;
+  /* a class that is not known — an older paper set for both — is not a reason to drop anyone */
+  if(f.cls&&stu.class&&stu.class!==f.cls) return null;
   if(f.centre&&tpCentreOf(a,stu)!==f.centre) return null;
   const w=(a.submittedAt&&a.submittedAt.seconds)||0;
   if(f.from&&w&&w<f.from) return null;
@@ -8750,7 +8841,7 @@ async function loadToppers(){
       g.rows.forEach(r=>{ delete r.aid; });                      // not needed once the marks are worked out
     }
     const range=(val("tpFrom")||val("tpTo"))?`${val("tpFrom")?new Date(val("tpFrom")+"T00:00:00").toLocaleDateString():"start"} → ${val("tpTo")?new Date(val("tpTo")+"T00:00:00").toLocaleDateString():"today"}`:"";
-    const meta={cls:clsF?clsLabel(clsF):"Class 11 & 12",range,centre:ME.role==="master"?(centreF?centreName(centreF):"All centres"):centreName(ME.centreId)};
+    const meta={cls:clsF?clsLabel(clsF):"Class 11 & 12",range,centre:centreF?centreName(centreF):"All centres"};
     LAST_TOPPERS={meta,list};
     setBtn("tpBtn",false,"Show toppers");
     if(!list.length){ el("tpResults").innerHTML=`<div class="card">${emptyState("No ranked results yet","No class-test attempts match these filters"+(range?" between "+esc(range):"")+".")}</div>`; return; }
@@ -8767,7 +8858,7 @@ async function loadToppers(){
         .concat(subs.map(x=>SUBJ_SHORT[x]||x)).concat(["Accuracy","Percentile"]);
       const body=g.rows.map((r,i)=>[medal(i+1),
           `<b>${esc(r.name)}</b>`]
-          .concat(oneCentre?[]:[centreName(r.centre)]).concat(oneCls?[]:[clsLabel(r.cls)]).concat(oneQs?[]:[r.qs])
+          .concat(oneCentre?[]:[centreName(r.centre)]).concat(oneCls?[]:[clsLabel(r.cls)||"—"]).concat(oneQs?[]:[r.qs])
           .concat([r.att,r.correct,r.wrong,r.skipped,`${r.score}/${r.total}`,`<span style="white-space:nowrap">${fmtTakenOf(r.timeSec,r.durMin,true)}</span>`])
           .concat(subs.map(x=>subjectCell(r.bySub,x)))
           .concat([r.acc===null?"—":`<b>${r.acc.toFixed(1)}%</b>`,`<b>${r.pctile}</b>`]))
@@ -9115,12 +9206,36 @@ let EXAM=null;
    Everything that makes up an attempt is written to this device as it happens. The closing time is
    stored as a real clock time, not as "minutes left", so reloading can never hand out extra time. */
 const EX_SAVE="st_exam_";
-function exKey(testId,isPractice){ return EX_SAVE+((ME&&ME.uid)||"x")+"_"+(isPractice?"p_":"")+testId; }
+/* Who is sitting this paper, copied once when it opens.
+   A phone can lose its sign-in in the middle of a two-hour paper — the sign-in is renewed
+   quietly in the background and one bad minute of network is enough. When that happened the
+   hand-in asked ME for the student's name, ME was no longer there, and the paper would not
+   go in. Everything about the student is taken from here instead, which cannot go empty
+   half way through, and the hand-in waits for the sign-in rather than giving up. */
+function examWho(uid){
+  return {uid:(ME&&ME.uid)||uid||"",name:(ME&&ME.name)||"",
+          class:(ME&&ME.class)||"",centreId:(ME&&ME.centreId)||""};
+}
+function whoNow(){ return (EXAM&&EXAM.who&&EXAM.who.uid)?EXAM.who:examWho(); }
+function examUid(){ return (EXAM&&EXAM.who&&EXAM.who.uid)||(ME&&ME.uid)||"x"; }
+function authUser(){ try{ return auth.currentUser||null; }catch(_){ return null; } }
+/* waits a while for the sign-in to come back on its own */
+function waitForAuth(ms){
+  return new Promise(resolve=>{
+    const t0=Date.now();
+    (function tick(){
+      if(authUser()) return resolve(true);
+      if(Date.now()-t0>=ms) return resolve(false);
+      setTimeout(tick,500);
+    })();
+  });
+}
+function exKey(testId,isPractice){ return EX_SAVE+examUid()+"_"+(isPractice?"p_":"")+testId; }
 function saveExamState(){
   if(!EXAM||!EXAM.live||!EXAM.test||!EXAM.test.id) return;
   try{
     localStorage.setItem(exKey(EXAM.test.id,EXAM.isPractice),JSON.stringify({
-      v:1,uid:ME.uid,testId:EXAM.test.id,isPractice:!!EXAM.isPractice,
+      v:1,uid:examUid(),testId:EXAM.test.id,isPractice:!!EXAM.isPractice,
       title:EXAM.test.title,exam:EXAM.test.exam,duration:EXAM.test.duration,
       order:EXAM.questions.map(q=>q.id),
       answers:EXAM.answers,review:[...EXAM.review],locked:[...(EXAM.locked||[])],
@@ -9138,7 +9253,7 @@ function savedExamFor(testId,isPractice){
 // the most recent unfinished paper on this device, if there is one
 function findSavedExam(){
   try{
-    const pre=EX_SAVE+ME.uid+"_", out=[], dead=[];
+    const pre=EX_SAVE+((ME&&ME.uid)||"x")+"_", out=[], dead=[];
     for(let i=0;i<localStorage.length;i++){
       const k=localStorage.key(i); if(!k||k.indexOf(pre)!==0) continue;
       let d=null; try{ d=JSON.parse(localStorage.getItem(k)||"null"); }catch(_){}
@@ -9179,7 +9294,7 @@ async function resumeSavedExam(saved){
   const subjectBlocks=[];
   questions.forEach((q,i)=>{ const last=subjectBlocks[subjectBlocks.length-1];
     if(last&&last.subject===q.subject) last.count++; else subjectBlocks.push({subject:q.subject,start:i,count:1}); });
-  EXAM={test,questions,subjectBlocks,
+  EXAM={test,questions,subjectBlocks,who:examWho(d.uid),
     answers:d.answers||{},review:new Set(d.review||[]),locked:new Set(d.locked||[]),
     lockLog:d.lockLog||[],cur:Math.min(Math.max(0,d.cur||0),questions.length-1),
     isPractice:!!d.isPractice,endTime:d.endTime,violations:d.violations||0,
@@ -9391,7 +9506,7 @@ async function launchExam(test,isPractice,gate,codeSeq){
     subjectBlocks.push({subject:s,start:grouped.length,count:shuffled.length});
     grouped=grouped.concat(shuffled);
   });
-  EXAM={test,questions:grouped,subjectBlocks,answers:{},review:new Set(),locked:new Set(),lockLog:[],cur:0,isPractice,endTime:Date.now()+test.duration*60*1000,violations:0,reloads:0,disqualified:false,live:true,gate:gate||null,needCode:!!test.needCode,codeSeq:codeSeq||0};
+  EXAM={test,questions:grouped,subjectBlocks,who:examWho(),answers:{},review:new Set(),locked:new Set(),lockLog:[],cur:0,isPractice,endTime:Date.now()+test.duration*60*1000,violations:0,reloads:0,disqualified:false,live:true,gate:gate||null,needCode:!!test.needCode,codeSeq:codeSeq||0};
   el("examTitle").textContent=test.title;
   el("examScreen").style.display="block"; document.body.style.overflow="hidden";
   document.body.classList.remove("rotate-ok"); askLandscape();
@@ -9598,6 +9713,21 @@ function renderPalette(){
     if(isLocked(i)) cls+=" lockedq";
     return `<button class="${cls}" onclick="EXAM.cur=${i};renderQ()" ${isLocked(i)?'title="Locked — you left the test while this question was open"':""}>${i-block.start+1}${isLocked(i)?"🔒":""}</button>`;}).join("");
 }
+/* The paper is still on the screen and the answers are still on the phone; all that is
+   missing is the sign-in. Asking for it back is the whole of the repair. */
+function askReSignIn(){
+  modal(`<h2 style="font-size:19px;color:#822f22">⚠ Please sign in again</h2>
+    <p style="margin-top:8px;line-height:1.5"><b>Your answers are safe on this phone and the paper is still open</b> — nothing has been lost.</p>
+    <p style="line-height:1.5">This phone was signed out of your account while you were writing, so the paper could not be sent. Sign in again and it will be handed in by itself.</p>
+    <div class="row end" style="margin-top:18px"><button class="btn danger" onclick="goReSignIn()">Sign in again</button></div>`);
+}
+function goReSignIn(){
+  closeModal();
+  /* the paper covers the whole screen, so it has to step aside for the sign-in box */
+  el("examScreen").style.display="none"; document.body.style.overflow="";
+  showLogin();
+  authMsg("Sign in again and your paper will be handed in straight away.","err");
+}
 function confirmSubmit(){
   // A press that quietly does nothing is the worst thing this button can do, so every way it can
   // go wrong says something out loud.
@@ -9634,9 +9764,13 @@ async function submitExam(auto,disqualify){
   const num=(v,f)=>(typeof v==="number"&&isFinite(v))?v:f;
   const durMin=num(EXAM.test.duration,null);
   const startedMs=num(EXAM.endTime-(durMin||0)*60000,Date.now());
+  const W=whoNow();
+  /* the sign-in may have slipped away during the paper; give it a chance to come back
+     before anything is said to the student */
+  if(!authUser()) await waitForAuth(25000);
   // every attempt is saved (practice too) so answers can be reviewed later
   try{ await db.collection("attempts").add({testId:EXAM.test.id,testTitle:EXAM.test.title||"",exam:exam||"",isPractice:!!EXAM.isPractice,
-      studentUid:ME.uid,studentName:ME.name||"",centreId:ME.centreId||"",score,total,correct,wrong,unattempted,
+      studentUid:W.uid,studentName:W.name||"",studentClass:W.class||"",centreId:W.centreId||"",score,total,correct,wrong,unattempted,
       lockedCount:(EXAM.locked?EXAM.locked.size:0),lockLog:(EXAM.lockLog||[]).slice(0,60),
       overlayCount:EXAM.overlayCount||0,reloads:EXAM.reloads||0,bySubject,
       startIp:(EXAM.gate&&EXAM.gate.ip)||null,
@@ -9652,6 +9786,12 @@ async function submitExam(auto,disqualify){
     // phone stays where it is, and the student can press Submit again.
     console.error("attempt save failed",e);
     EXAM.sending=false;
+    if(!authUser()){
+      /* nothing is wrong with the paper or the answers — only the sign-in is missing */
+      EXAM.pendingSubmit={auto:!!auto,disqualify:!!disqualify};
+      askReSignIn();
+      return;
+    }
     if(auto){
       // the clock ran out and the send failed — keep trying quietly rather than ending the paper
       setTimeout(()=>submitExam(true,disqualify),8000);
