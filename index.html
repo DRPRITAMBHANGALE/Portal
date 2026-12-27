@@ -1155,7 +1155,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: a paper always opens"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: the layout goes in as text"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -9557,7 +9557,7 @@ function saveExamState(){
     localStorage.setItem(exKey(EXAM.test.id,EXAM.isPractice),JSON.stringify({
       v:1,uid:examUid(),testId:EXAM.test.id,isPractice:!!EXAM.isPractice,
       title:EXAM.test.title,exam:EXAM.test.exam,duration:EXAM.test.duration,
-      order:EXAM.questions.map(q=>q.id),optOrder:EXAM.optOrder||null,
+      order:EXAM.questions.map(q=>q.id),optOrder:encodeOptOrders(EXAM.optOrder||[]),
       answers:EXAM.answers,review:[...EXAM.review],locked:[...(EXAM.locked||[])],
       lockLog:(EXAM.lockLog||[]).slice(0,60),cur:EXAM.cur,endTime:EXAM.endTime,
       violations:EXAM.violations||0,overlayCount:EXAM.overlayCount||0,reloads:EXAM.reloads||0,
@@ -9623,8 +9623,8 @@ async function resumeSavedExam(saved,sit){
     answers:d.answers||{},review:new Set(d.review||[]),locked:new Set(d.locked||[]),
     lockLog:d.lockLog||[],cur:Math.min(Math.max(0,d.cur||0),questions.length-1),
     isPractice:!!d.isPractice,endTime:d.endTime,restarts:(sit&&sit.restarts)||0,violations:d.violations||0,
-    optOrder:((sit&&(sit.optOrder||[]).length===questions.length)?sit.optOrder.map(a=>(a||[]).slice())
-      :(((d.optOrder||[]).length===questions.length)?d.optOrder.map(a=>(a||[]).slice()):buildOptOrders(questions))),
+    optOrder:decodeOptOrders(sit&&sit.optOrder,questions.length)
+      ||decodeOptOrders(d.optOrder,questions.length)||buildOptOrders(questions),
     overlayCount:d.overlayCount||0,reloads:(d.reloads||0)+1,disqualified:false,live:true,resumed:true,gate:d.gate||null,
     needCode:!!(test&&test.needCode),codeSeq:d.codeSeq||0};
   EXCODE_TEST=d.testId;
@@ -9825,7 +9825,7 @@ async function openSitting(test,order,optOrder){
   const doc={testId:test.id,testTitle:test.title||"",studentUid:ME.uid,studentName:ME.name||"",
     studentClass:ME.class||"",centreId:ME.centreId||"",durationMin:(test.duration||60),
     endTime:sittingEndFor(test),order:(order||[]).slice(),
-    optOrder:(optOrder||[]).map(a=>(a||[]).slice()),submitted:false,restarts:0,
+    optOrder:encodeOptOrders(optOrder),submitted:false,restarts:0,
     startedAt:firebase.firestore.FieldValue.serverTimestamp(),
     lastSeenAt:firebase.firestore.FieldValue.serverTimestamp()};
   await sittingRef(test.id).set(doc);
@@ -9963,7 +9963,7 @@ async function launchExam(test,isPractice,gate,codeSeq,sit){
    with how long left. */
 function startExamWith(test,questions,subjectBlocks,isPractice,gate,codeSeq,sit){
   EXAM={test,questions,subjectBlocks,who:examWho(),answers:{},review:new Set(),locked:new Set(),lockLog:[],cur:0,isPractice,
-    optOrder:(sit&&(sit.optOrder||[]).length===questions.length)?sit.optOrder.map(a=>(a||[]).slice()):buildOptOrders(questions),
+    optOrder:decodeOptOrders(sit&&sit.optOrder,questions.length)||buildOptOrders(questions),
     endTime:(sit&&sit.endTime)||sittingEndFor(test),restarts:(sit&&sit.restarts)||0,
     violations:0,reloads:0,disqualified:false,live:true,gate:gate||null,needCode:!!test.needCode,codeSeq:codeSeq||0,
     unchecked:EXAM_UNCHECKED||null};
@@ -10193,6 +10193,20 @@ function optOrderFor(q){
 function buildOptOrders(questions){
   return (questions||[]).map(optOrderFor);
 }
+/* A database row cannot hold a list of lists — Firestore refuses the whole write, which is
+   what stopped a paper being handed in. Each question's layout is a handful of single
+   digits, so it is written as one short word: [2,0,3,1] goes in as "2031". */
+function encodeOptOrders(list){
+  return (list||[]).map(a=>Array.isArray(a)?a.join(""):String(a||""));
+}
+function decodeOptOrders(list,n){
+  if(!Array.isArray(list)) return null;
+  if(typeof n==="number"&&list.length!==n) return null;
+  const out=list.map(x=>Array.isArray(x)            // the old shape, in case one was ever written
+    ? x.map(Number)
+    : String(x==null?"":x).split("").map(Number).filter(v=>isFinite(v)));
+  return out.every(a=>a.length)?out:null;
+}
 /* The one place that turns a position on this student's screen into the book's own number. */
 function optAt(i,p){
   const map=EXAM&&EXAM.optOrder&&EXAM.optOrder[i];
@@ -10313,7 +10327,7 @@ async function submitExam(auto,disqualify){
     try{
       const out=await fnCall({action:"markAttempt",testId:EXAM.test.id,answers:answers,
         telemetry:{auto:!!auto,disqualified:!!disqualify,violations:EXAM.violations||0,
-          lockedCount:(EXAM.locked?EXAM.locked.size:0),lockLog:(EXAM.lockLog||[]).slice(0,60),
+          lockedCount:(EXAM.locked?EXAM.locked.size:0),lockLog:(EXAM.lockLog||[]).slice(0,60).map(x=>({q:x.q||0,why:String(x.why||""),at:x.at||0})),
           overlayCount:EXAM.overlayCount||0,reloads:EXAM.reloads||0,
           atCentre:EXAM.gate?!!EXAM.gate.matched:null,
           netEnforced:!!(EXAM.gate&&EXAM.gate.enforce),
@@ -10347,12 +10361,12 @@ async function submitExam(auto,disqualify){
   // every attempt is saved (practice too) so answers can be reviewed later
   try{ await db.collection("attempts").add({testId:EXAM.test.id,testTitle:EXAM.test.title||"",exam:exam||"",isPractice:!!EXAM.isPractice,
       studentUid:W.uid,studentName:W.name||"",studentClass:W.class||"",centreId:W.centreId||"",score,total,correct,wrong,unattempted,
-      lockedCount:(EXAM.locked?EXAM.locked.size:0),lockLog:(EXAM.lockLog||[]).slice(0,60),
+      lockedCount:(EXAM.locked?EXAM.locked.size:0),lockLog:(EXAM.lockLog||[]).slice(0,60).map(x=>({q:x.q||0,why:String(x.why||""),at:x.at||0})),
       overlayCount:EXAM.overlayCount||0,reloads:EXAM.reloads||0,bySubject,
       startIp:(EXAM.gate&&EXAM.gate.ip)||null,
       atCentre:EXAM.gate?!!EXAM.gate.matched:null,
       netEnforced:!!(EXAM.gate&&EXAM.gate.enforce),
-      questionOrder:order,optOrder:(EXAM.optOrder||[]).map(a=>(a||[]).slice()),
+      questionOrder:order,optOrder:encodeOptOrders(EXAM.optOrder||[]),
       answers,disqualified:!!disqualify,violations:EXAM.violations||0,
       restarts:EXAM.restarts||0,markedBy:"page",markFallbackReason:MARK_FALLBACK||null,
       sitUnchecked:EXAM.unchecked||null,
@@ -10472,7 +10486,7 @@ async function reviewAttempt(attemptId){
     if(missing===questions.length){ alert("The questions from this paper are no longer in the question bank, so the answers can't be shown. Your score is unaffected."); return; }
     const answers={}; if(answersArr) answersArr.forEach((v,i)=>{ if(v!==null&&v!==undefined) answers[i]=v; });
     EXAM={test:{title:a.testTitle,exam:a.exam,solutionsAt},questions,answers,isPractice:!!a.isPractice,missing,
-      optOrder:((a.optOrder||[]).length===questions.length)?a.optOrder:null};
+      optOrder:decodeOptOrders(a.optOrder,questions.length)};
     showResult({score:a.score,total:a.total,correct:a.correct,wrong:a.wrong,unattempted:a.unattempted,disqualified:!!a.disqualified});
   }catch(e){ console.error("reviewAttempt failed",e); alert("Couldn't open the answers.\n\n"+errMsg(e)+"\n\nPlease try again — if it keeps happening, show this message to your centre."); }
 }
