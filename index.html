@@ -1155,7 +1155,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: it opens, and it prints readable"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: no two papers alike"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -9551,7 +9551,7 @@ function saveExamState(){
     localStorage.setItem(exKey(EXAM.test.id,EXAM.isPractice),JSON.stringify({
       v:1,uid:examUid(),testId:EXAM.test.id,isPractice:!!EXAM.isPractice,
       title:EXAM.test.title,exam:EXAM.test.exam,duration:EXAM.test.duration,
-      order:EXAM.questions.map(q=>q.id),
+      order:EXAM.questions.map(q=>q.id),optOrder:EXAM.optOrder||null,
       answers:EXAM.answers,review:[...EXAM.review],locked:[...(EXAM.locked||[])],
       lockLog:(EXAM.lockLog||[]).slice(0,60),cur:EXAM.cur,endTime:EXAM.endTime,
       violations:EXAM.violations||0,overlayCount:EXAM.overlayCount||0,reloads:EXAM.reloads||0,
@@ -9617,6 +9617,8 @@ async function resumeSavedExam(saved,sit){
     answers:d.answers||{},review:new Set(d.review||[]),locked:new Set(d.locked||[]),
     lockLog:d.lockLog||[],cur:Math.min(Math.max(0,d.cur||0),questions.length-1),
     isPractice:!!d.isPractice,endTime:d.endTime,restarts:(sit&&sit.restarts)||0,violations:d.violations||0,
+    optOrder:((sit&&(sit.optOrder||[]).length===questions.length)?sit.optOrder.map(a=>(a||[]).slice())
+      :(((d.optOrder||[]).length===questions.length)?d.optOrder.map(a=>(a||[]).slice()):buildOptOrders(questions))),
     overlayCount:d.overlayCount||0,reloads:(d.reloads||0)+1,disqualified:false,live:true,resumed:true,gate:d.gate||null,
     needCode:!!(test&&test.needCode),codeSeq:d.codeSeq||0};
   EXCODE_TEST=d.testId;
@@ -9802,10 +9804,11 @@ function sittingEndFor(test,from){
   if(close&&close<end) end=close;
   return end;
 }
-async function openSitting(test,order){
+async function openSitting(test,order,optOrder){
   const doc={testId:test.id,testTitle:test.title||"",studentUid:ME.uid,studentName:ME.name||"",
     studentClass:ME.class||"",centreId:ME.centreId||"",durationMin:(test.duration||60),
-    endTime:sittingEndFor(test),order:(order||[]).slice(),submitted:false,restarts:0,
+    endTime:sittingEndFor(test),order:(order||[]).slice(),
+    optOrder:(optOrder||[]).map(a=>(a||[]).slice()),submitted:false,restarts:0,
     startedAt:firebase.firestore.FieldValue.serverTimestamp(),
     lastSeenAt:firebase.firestore.FieldValue.serverTimestamp()};
   await sittingRef(test.id).set(doc);
@@ -9914,13 +9917,14 @@ async function launchExam(test,isPractice,gate,codeSeq,sit){
   let grouped=[],subjectBlocks=[];
   const SUBJ_ORDER=["Physics","Chemistry","Mathematics","Biology","Botany","Zoology"];
   Object.keys(bySubject).sort((a,b)=>{const ia=SUBJ_ORDER.indexOf(a),ib=SUBJ_ORDER.indexOf(b);return (ia<0?99:ia)-(ib<0?99:ib);}).forEach(s=>{
-    const shuffled=shuffle(bySubject[s]);
+    const shuffled=shuffleQuestions(bySubject[s]);
     subjectBlocks.push({subject:s,start:grouped.length,count:shuffled.length});
     grouped=grouped.concat(shuffled);
   });
-  /* the start goes on the server before a single question is shown */
+  /* the start goes on the server before a single question is shown, with the order the
+     questions were put in AND the order this student's choices were laid out in */
   if(!isPractice&&test&&test.id&&!sit){
-    try{ sit=await openSitting(test,grouped.map(q=>q.id)); }
+    try{ sit=await openSitting(test,grouped.map(q=>q.id),buildOptOrders(grouped)); }
     catch(e){ console.error("could not record the start",e);
       alert("This test couldn't be opened just now.\n\n"+errMsg(e)
         +"\n\nCheck your internet connection and tap the test again."); return; }
@@ -9931,6 +9935,7 @@ async function launchExam(test,isPractice,gate,codeSeq,sit){
    with how long left. */
 function startExamWith(test,questions,subjectBlocks,isPractice,gate,codeSeq,sit){
   EXAM={test,questions,subjectBlocks,who:examWho(),answers:{},review:new Set(),locked:new Set(),lockLog:[],cur:0,isPractice,
+    optOrder:(sit&&(sit.optOrder||[]).length===questions.length)?sit.optOrder.map(a=>(a||[]).slice()):buildOptOrders(questions),
     endTime:(sit&&sit.endTime)||sittingEndFor(test),restarts:(sit&&sit.restarts)||0,
     violations:0,reloads:0,disqualified:false,live:true,gate:gate||null,needCode:!!test.needCode,codeSeq:codeSeq||0};
   el("examTitle").textContent=test.title;
@@ -9939,6 +9944,7 @@ function startExamWith(test,questions,subjectBlocks,isPractice,gate,codeSeq,sit)
   renderSubjectTabs(); renderPalette(); renderQ(); startTimer();
   attachCheatGuard(); saveExamState(); watchCheckpoints();
   if(!isPractice) setTimeout(()=>warnModal("Before you begin",
+    "Your paper is your own: the questions are in a different order from the student beside you, and so are the four choices. Comparing answers with anybody will give you the wrong one.\n\n"+
     "Stay in this window until you submit.\n\nIf you leave the test — switch apps, minimise it, or open anything on top of it — the question you are on is locked, and its answer can no longer be changed. Notifications that pass in a moment don't lock anything.\n\nThis includes search and assistant panels drawn over the screen: the test can tell when it has been covered, and that is recorded on your paper as malpractice."),150);
 }
 // One shared strike counter for leaving the test AND screenshot / print attempts.
@@ -10097,6 +10103,71 @@ function renderSubjectTabs(){
   }).join("");
 }
 function switchSubjectTab(idx){ const b=EXAM.subjectBlocks[idx]; if(!b) return; EXAM.cur=b.start; renderQ(); }
+/* ---------- a different paper for every student ----------
+   Two students sitting side by side get the questions in a different order and the four choices
+   in a different order, so "what did you put for 14?" means nothing, and a photographed screen
+   matches nobody. The marking is unaffected: the answer is stored as the choice the BOOK calls
+   it, never as the letter this student happened to see, so every paper already in the database
+   is read exactly as before and nothing has to be converted.
+
+   Two kinds of question are left alone. One whose choices talk about each other — "All of the
+   above", "Both (a) and (c)" — would be made nonsense by moving them. And a question that
+   refers to the one before it is kept next to it, so the pair travel together however the rest
+   of the paper is shuffled. */
+const OPT_REFERS=[
+  /\b(?:all|none|any|both|either|neither)\s+of\s+(?:the\s+)?(?:above|these|them|the\s+options)\b/i,
+  /\ball\s+the\s+above\b/i,
+  /\bnone\s+of\s+the\s+(?:above|given)\b/i,
+  /\b(?:both|only|except)\s*\(?\s*[a-eA-E]\s*\)?\b/i,
+  /\(\s*[a-eA-E]\s*\)\s*(?:,|and|&|\+|or)\s*\(?\s*[a-eA-E]\s*\)?/i,
+  /\b[a-eA-E]\s*(?:,|and|&)\s*[a-eA-E]\s+(?:only|are\s+correct|is\s+correct)\b/i,
+  /\babove\s+(?:is|are)\s+(?:correct|true)\b/i,
+  /\bthe\s+(?:first|second|third|fourth|last)\s+(?:option|choice)\b/i
+];
+function optionsFixed(q){
+  if(!q||isNumericQ(q)) return true;
+  const opts=(q.options||[]).filter(o=>String(o||"").trim()!=="");
+  if(opts.length<2) return true;
+  return opts.some(o=>OPT_REFERS.some(re=>re.test(String(o))));
+}
+/* A question that leans on the one before it — "In the above question…" */
+const LEANS_BACK=/\b(?:the\s+)?(?:above|previous|preceding|last|foregoing)\s+(?:question|problem|case|sum)\b|\bin\s+the\s+above\b|\bfor\s+the\s+above\b|\brefer\s+to\s+the\s+above\b/i;
+function leansOnPrevious(q){
+  if(!q) return false;
+  const t=String(q.text||"")+" "+String(q.directions||"");
+  return LEANS_BACK.test(t);
+}
+/* Questions bundled into the groups that must stay together, in the order they came. */
+function questionChains(list){
+  const chains=[];
+  (list||[]).forEach(q=>{
+    if(chains.length&&leansOnPrevious(q)) chains[chains.length-1].push(q);
+    else chains.push([q]);
+  });
+  return chains;
+}
+function shuffleQuestions(list){
+  const chains=questionChains(list);
+  let out=[];
+  shuffle(chains).forEach(c=>{ out=out.concat(c); });
+  return out;
+}
+/* How this student's four choices are laid out: position on the screen -> the book's own number.
+   A question whose choices refer to each other keeps the book's order exactly. */
+function optOrderFor(q){
+  const n=Math.max(0,optCount(q));
+  const plain=[]; for(let k=0;k<n;k++) plain.push(k);
+  if(optionsFixed(q)) return plain;
+  return shuffle(plain.slice());
+}
+function buildOptOrders(questions){
+  return (questions||[]).map(optOrderFor);
+}
+/* The one place that turns a position on this student's screen into the book's own number. */
+function optAt(i,p){
+  const map=EXAM&&EXAM.optOrder&&EXAM.optOrder[i];
+  return (map&&map[p]!==undefined)?map[p]:p;
+}
 function renderQ(){
   const i=EXAM.cur,q=EXAM.questions[i],sel=EXAM.answers[i],m=examMarks(EXAM.test.exam,q.subject);
   const lock=isLocked(i);
@@ -10111,12 +10182,15 @@ function renderQ(){
            <input id="numAns" type="text" inputmode="decimal" autocomplete="off" ${lock?"disabled":""} value="${esc(sel===undefined?"":String(sel))}"
              style="font-size:18px;font-family:'Courier New',monospace;max-width:220px" oninput="pickNum(this.value)"/>
          </div>`
-      : q.options.map((o,k)=>`<div class="opt ${sel===k?'sel':''} ${lock?'locked':''}" ${lock?"":`onclick="pick(${k})"`}><div class="k">${optLetter(k)}</div><div>${fmtMath(o,q.subject)}</div></div>`).join("")}</div>`;
+      : (EXAM.optOrder&&EXAM.optOrder[i]?EXAM.optOrder[i]:q.options.map((_,k)=>k))
+          .map((orig,p)=>`<div class="opt ${sel===orig?'sel':''} ${lock?'locked':''}" ${lock?"":`onclick="pick(${p})"`}><div class="k">${optLetter(p)}</div><div>${fmtMath(q.options[orig],q.subject)}</div></div>`).join("")}</div>`;
   el("reviewBtn").textContent=EXAM.review.has(i)?"Unmark review":"Mark for review";
   { const c=el("clearBtn"); if(c){ const has=(sel!==undefined&&sel!=="")&&!lock; c.disabled=!has; c.style.opacity=has?"1":".45"; } }
   renderSubjectTabs(); renderPalette(); saveExamState();
 }
-function pick(k){ if(isLocked(EXAM.cur)) return; EXAM.answers[EXAM.cur]=k; renderQ(); }
+/* p is where the choice sits on THIS student's screen; what is stored is the book's own
+   number for it, so the marking and every past paper are untouched. */
+function pick(p){ if(isLocked(EXAM.cur)) return; EXAM.answers[EXAM.cur]=optAt(EXAM.cur,p); renderQ(); }
 // typed answers must not redraw the box (that would lose the cursor) — just keep the palette in step
 function pickNum(v){
   if(isLocked(EXAM.cur)) return;
@@ -10202,7 +10276,8 @@ async function submitExam(auto,disqualify){
       startIp:(EXAM.gate&&EXAM.gate.ip)||null,
       atCentre:EXAM.gate?!!EXAM.gate.matched:null,
       netEnforced:!!(EXAM.gate&&EXAM.gate.enforce),
-      questionOrder:order,answers,disqualified:!!disqualify,violations:EXAM.violations||0,
+      questionOrder:order,optOrder:(EXAM.optOrder||[]).map(a=>(a||[]).slice()),
+      answers,disqualified:!!disqualify,violations:EXAM.violations||0,
       restarts:EXAM.restarts||0,
       startedAt:firebase.firestore.Timestamp.fromMillis(startedMs),
       durationMin:durMin,
@@ -10298,8 +10373,9 @@ function showResult(r){
         ? `<div class="opt ${sel===undefined||sel===""?"":(numAnswerCorrect(q,sel)?"correct":"wrong")}" style="cursor:default;padding:10px 14px;margin-bottom:8px;display:block">
              <div>Your answer: <b style="font-family:'Courier New',monospace">${sel===undefined||sel===""?"— not attempted":esc(String(sel))}</b></div>
              <div style="margin-top:4px">Correct answer: <b style="font-family:'Courier New',monospace">${esc(numAnswerLabel(q))}</b></div></div>`
-        : opts.map((o,k)=>{let c="";if(k===q.correct)c="correct";else if(k===sel)c="wrong";
-        return `<div class="opt ${c}" style="cursor:default;padding:10px 14px;margin-bottom:8px"><div class="k">${optLetter(k)}</div><div>${fmtMath(o,q.subject)} ${k===sel?'<b style="font-size:12px">· your answer</b>':''}</div></div>`;}).join("")}
+        : ((EXAM.optOrder&&EXAM.optOrder[i])?EXAM.optOrder[i]:opts.map((_,k)=>k))
+          .map((orig,p)=>{let c="";if(orig===q.correct)c="correct";else if(orig===sel)c="wrong";
+        return `<div class="opt ${c}" style="cursor:default;padding:10px 14px;margin-bottom:8px"><div class="k">${optLetter(p)}</div><div>${fmtMath(opts[orig],q.subject)} ${orig===sel?'<b style="font-size:12px">· your answer</b>':''}</div></div>`;}).join("")}
       ${q.solution?`<div class="solution"><b>Solution:</b> ${fmtMath(q.solution,q.subject)}</div>`:""}</div>`;}).join("");
 }
 async function reviewAttempt(attemptId){
@@ -10318,7 +10394,8 @@ async function reviewAttempt(attemptId){
     const missing=questions.filter(q=>!q).length;
     if(missing===questions.length){ alert("The questions from this paper are no longer in the question bank, so the answers can't be shown. Your score is unaffected."); return; }
     const answers={}; if(answersArr) answersArr.forEach((v,i)=>{ if(v!==null&&v!==undefined) answers[i]=v; });
-    EXAM={test:{title:a.testTitle,exam:a.exam,solutionsAt},questions,answers,isPractice:!!a.isPractice,missing};
+    EXAM={test:{title:a.testTitle,exam:a.exam,solutionsAt},questions,answers,isPractice:!!a.isPractice,missing,
+      optOrder:((a.optOrder||[]).length===questions.length)?a.optOrder:null};
     showResult({score:a.score,total:a.total,correct:a.correct,wrong:a.wrong,unattempted:a.unattempted,disqualified:!!a.disqualified});
   }catch(e){ console.error("reviewAttempt failed",e); alert("Couldn't open the answers.\n\n"+errMsg(e)+"\n\nPlease try again — if it keeps happening, show this message to your centre."); }
 }
