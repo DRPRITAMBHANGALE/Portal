@@ -1155,7 +1155,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: the sections fill themselves in"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: it opens, and it prints readable"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -2837,50 +2837,15 @@ function restoreWordTokens(s,W){
 }
 
 // ---- Subject sections by question number (for mixed PCM/PCB papers) ----
-/* ---------- where one subject ends and the next begins ----------
-   A mixed paper uploaded as one Word file gets ONE subject written on every question in it,
-   because that is all the file says. The question numbers are what really divide it: in a NEET
-   paper 1 to 45 are Physics, 46 to 90 Chemistry, 91 to 180 Biology. Staff were being asked to
-   remember that and type it in, and when they did not, a whole paper came out filed as Physics
-   and read to the students in one long jumble.
-
-   So the boxes come ready filled with the exam's own pattern, worked out from the number of
-   questions actually in the paper. Anyone with a paper built differently types over it. */
-function standardSections(exam,total){
-  const E=EXAMS[exam]; if(!E||!E.full) return [];
-  const subs=examSubjects(exam).filter(sub=>E.full[sub]);
-  const whole=subs.reduce((n,sub)=>n+E.full[sub],0);
-  if(!whole) return [];
-  /* A paper is usually the exam's own length, or one of its streams' — a NEET paper of 180 is
-     the full pattern, one of 90 is half of it. Anything else is left alone rather than guessed. */
-  let use=subs;
-  if(total&&total!==whole){
-    const fit=[];
-    for(let k=1;k<=subs.length;k++){
-      const part=subs.slice(0,k);
-      if(part.reduce((n,sub)=>n+E.full[sub],0)===total) fit.push(part);
-    }
-    if(fit.length===1) use=fit[0]; else if(total<whole) return [];
-  }
-  const out=[]; let at=1;
-  use.forEach(sub=>{ const n=E.full[sub]; out.push({subject:sub,from:at,to:at+n-1}); at+=n; });
-  return out;
-}
-function sectionRowsHTML(prefix,exam,ranges,total){
-  const subs=examSubjects(exam), r={};
-  const use=(ranges&&ranges.length)?ranges:standardSections(exam,total);
-  const prefilled=!(ranges&&ranges.length)&&use.length>0;
-  (use||[]).forEach(x=>r[x.subject]=x);
+function sectionRowsHTML(prefix,exam,ranges){
+  const subs=examSubjects(exam), r={}; (ranges||[]).forEach(x=>r[x.subject]=x);
   return `<div style="border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-top:6px">`
     +subs.map((sub,i)=>`<div class="row" style="gap:8px;align-items:center;margin:4px 0">
       <div style="width:110px;font-weight:600;font-size:14px">${esc(sub)}</div>
       <span class="muted" style="font-size:13px">Q</span><input id="${prefix}F${i}" type="number" min="1" style="width:80px" value="${r[sub]?r[sub].from:""}" placeholder="from"/>
       <span class="muted" style="font-size:13px">to</span><input id="${prefix}T${i}" type="number" min="1" style="width:80px" value="${r[sub]?r[sub].to:""}" placeholder="to"/></div>`).join("")
-    +(prefilled?`<p class="muted" style="font-size:12px;margin:6px 0 0;color:var(--accent-ink)"><b>Filled in with the ${esc(exam)} pattern</b>${total?` for a ${total}-question paper`:""}. If your paper is divided differently, type over it.</p>`:"")
-    +`<p class="muted" style="font-size:12px;margin:6px 0 0">Leave a subject blank if it isn't in the paper. Single-subject paper? Clear all the boxes and just pick its subject below.</p></div>`;
+    +`<p class="muted" style="font-size:12px;margin:6px 0 0">Example for MHT-CET PCM: Physics 1 to 50, Chemistry 51 to 100, Mathematics 101 to 150. Leave a subject blank if it isn't in the paper. Single-subject paper? Leave all blank and just pick its subject below.</p></div>`;
 }
-/* the same, but silent — for asking whether anything has been typed in yet */
-function readSectionRangesQuiet(prefix,exam){ try{ return readSectionRanges(prefix,exam); }catch(_){ return []; } }
 // Returns [{subject,from,to}] or throws a plain-language error.
 function readSectionRanges(prefix,exam){
   const subs=examSubjects(exam), out=[];
@@ -2894,7 +2859,7 @@ function readSectionRanges(prefix,exam){
   return out;
 }
 function subjectForNum(n,ranges,fallback){ const r=(ranges||[]).find(x=>n>=x.from&&n<=x.to); return r?r.subject:fallback; }
-function fillSectionRows(examId,boxId,prefix,total){ if(el(boxId)) el(boxId).innerHTML=sectionRowsHTML(prefix,val(examId),null,total); }
+function fillSectionRows(examId,boxId,prefix){ if(el(boxId)) el(boxId).innerHTML=sectionRowsHTML(prefix,val(examId)); }
 
 /* ---- Assign a test to one, several or all centres, each with its own time window ---- */
 const TS=v=>v?firebase.firestore.Timestamp.fromDate(new Date(v)):null;
@@ -3536,15 +3501,8 @@ async function handleSelfUpload(){
     const suCls=val("suPaperClass")==="12"?"12":"11";
     const suSubj=(examSubjects(val("suExam"))[0])||"Physics";   // corrected by the question-number ranges, if any
     const defaults={exam:val("suExam"),subject:suSubj,cls:suCls,topic:suSubj,difficulty:"Moderate"};
-    let ranges=readSectionRanges("suSec",val("suExam"));
+    const ranges=readSectionRanges("suSec",val("suExam"));
     SELF_UPLOAD_PARSED=parsePaperDoc(raw,defaults,W);
-    /* Nobody typed the sections in. Now that the paper has been read its length is known,
-       so the exam's own pattern can be filled in — and it is shown on the screen, filled
-       in, for whoever is uploading to check or type over. */
-    if(!ranges.length){
-      fillSectionRows("suExam","suSections","suSec",SELF_UPLOAD_PARSED.length);
-      ranges=readSectionRangesQuiet("suSec",val("suExam"));
-    }
     SELF_UPLOAD_PARSED.forEach(q=>{ q.subject=subjectForNum(q.seq||q.num,ranges,q.subject); q.topic=q.subject; fixTimesSigns(q); });
     await splitPictureOptions(SELF_UPLOAD_PARSED);   // choices printed as one picture, cut into four
     if(!SELF_UPLOAD_PARSED.length){ setMsg("suMsg",'No questions found. Check the file has numbered questions (e.g. "1.") with (a)(b)(c)(d) options, and an "Answer Keys" section.',"err"); return; }
@@ -6548,8 +6506,8 @@ async function openReschedule(id){
     <label>Duration (min)</label><input id="rsDur" type="number" value="${t.duration}"/>
     ${centreAssignHTML("rsA",t)}
     ${ME.role!=="student"?`<div style="margin-top:10px"><div style="font-weight:600">Sections — set subject by question number</div>
-      <p class="muted" style="font-size:12.5px;margin:6px 0 0"><b>Use this when a mixed paper came out all one subject.</b> A paper uploaded as one Word file gets one subject written on every question in it; the numbers below are what divide it back up. They follow the order of the questions in this paper. Saving applies them to the questions themselves, so the paper reads Physics, then Chemistry, then the rest.</p>
-      ${sectionRowsHTML("rsSec",t.exam,null,(t.questionIds||[]).length)}</div>`:""}
+      <p class="muted" style="font-size:12.5px;margin:6px 0 0">Use this for a mixed paper where every question got the same subject. Numbers follow the order of the questions in this paper. Leave all empty to change nothing.</p>
+      ${sectionRowsHTML("rsSec",t.exam)}</div>`:""}
     <label>When should students see the answer key &amp; solutions?</label>
     <select id="rsSolMode" onchange="solModeChanged('rsSolMode','rsSolAtRow','rsSolAt','rsEnd')">
       <option value="immediate" ${!t.solutionsAt?"selected":""}>Immediately after each student submits</option>
@@ -8729,7 +8687,7 @@ function tpSlimAttempt(id,a){
     studentUid:a.studentUid||"",studentName:a.studentName||"",studentClass:a.studentClass||"",
     centreId:a.centreId||"",atCentre:a.atCentre,startIp:a.startIp||null,
     lockedCount:a.lockedCount||0,overlayCount:a.overlayCount||0,reloads:a.reloads||0,
-    restarts:a.restarts||0,markedBy:a.markedBy||"",sitUnchecked:a.sitUnchecked||null,
+    restarts:a.restarts||0,
     submittedAt:{seconds:(a.submittedAt&&a.submittedAt.seconds)||0},
     startedAt:{seconds:(a.startedAt&&a.startedAt.seconds)||0},
     timeTakenSec:(typeof a.timeTakenSec==="number")?a.timeTakenSec:null,
@@ -9059,10 +9017,6 @@ function invFlags(a,durMin){
   const res=a.restarts||0;
   if(res){ out.push({w:res===1?"opened again on another device or browser"
     :"opened again on another device or browser "+res+" times",n:res}); weight+=res*5; }
-  /* the fallback firing is not an accusation, but the office should know it happened.
-     A paper from before the server marked anything says nothing at all. */
-  if(a.markedBy==="page") out.push({w:"marked by the phone, not the server",n:0});
-  if(a.sitUnchecked){ out.push({w:"opened without the started-already check",n:0}); weight+=2; }
   if(a.atCentre===false){ out.push({w:"not written at the centre",n:0}); weight+=2; }
   const t=attemptTimeSec(a);
   if(t!=null&&durMin&&t<durMin*60*INV_FAST){ out.push({w:"finished in "+fmtTaken(t,true)+" of "+durMin+"m",n:0}); weight+=2; }
@@ -9185,8 +9139,6 @@ async function invDetail(aid){
         ["Screen covered",a.overlayCount?`${a.overlayCount} time(s)`:"never"],
         ["Page reloaded",a.reloads?`${a.reloads} time(s)`:"never"],
       ["Opened again elsewhere",a.restarts?`<b style="color:var(--danger)">${a.restarts} time(s)</b> — on another device, in another browser, or after clearing this one`:"never"],
-      ["Started-already check",a.sitUnchecked?`<b style="color:#8a4b1d">could not be made</b> — ${esc(String(a.sitUnchecked))}`:"made"],
-      ["Marked by",a.markedBy==="server"?"the server":(a.markedBy==="page"?`<b style="color:#8a4b1d">the phone</b>${a.markFallbackReason?" — "+esc(a.markFallbackReason):""}`:"not recorded — an older paper")],
         ["Written from",a.atCentre===false?`<b style="color:var(--danger)">not the centre's own internet</b>${a.startIp?" · "+esc(a.startIp):""}`
           :(a.atCentre===true?"the centre's own internet":"not checked — the centre-only rule was off")],
         ["Started",fmtDate(a.startedAt)],
@@ -9599,7 +9551,7 @@ function saveExamState(){
     localStorage.setItem(exKey(EXAM.test.id,EXAM.isPractice),JSON.stringify({
       v:1,uid:examUid(),testId:EXAM.test.id,isPractice:!!EXAM.isPractice,
       title:EXAM.test.title,exam:EXAM.test.exam,duration:EXAM.test.duration,
-      order:EXAM.questions.map(q=>q.id),optOrder:encodeOptOrders(EXAM.optOrder||[]),
+      order:EXAM.questions.map(q=>q.id),
       answers:EXAM.answers,review:[...EXAM.review],locked:[...(EXAM.locked||[])],
       lockLog:(EXAM.lockLog||[]).slice(0,60),cur:EXAM.cur,endTime:EXAM.endTime,
       violations:EXAM.violations||0,overlayCount:EXAM.overlayCount||0,reloads:EXAM.reloads||0,
@@ -9658,19 +9610,13 @@ async function resumeSavedExam(saved,sit){
     return {id:d.order[i],subject:subj,topic:"",options:["—","—","—","—"],correct:-1,gone:true,
       text:"This question is no longer in the question bank, so it can't be shown. It is not counted against you."};
   });
-  /* the saved order is kept exactly; only the section headings are worked out again */
-  const chapMap=chapterSubjectMap(test.exam,test.class||test.cls);
   const subjectBlocks=[];
-  questions.forEach((q,i)=>{ q.paperSubject=paperSubjectOf(q,test.exam,chapMap);
-    const last=subjectBlocks[subjectBlocks.length-1];
-    if(last&&last.subject===q.paperSubject) last.count++;
-    else subjectBlocks.push({subject:q.paperSubject,start:i,count:1}); });
+  questions.forEach((q,i)=>{ const last=subjectBlocks[subjectBlocks.length-1];
+    if(last&&last.subject===q.subject) last.count++; else subjectBlocks.push({subject:q.subject,start:i,count:1}); });
   EXAM={test,questions,subjectBlocks,who:examWho(d.uid),
     answers:d.answers||{},review:new Set(d.review||[]),locked:new Set(d.locked||[]),
     lockLog:d.lockLog||[],cur:Math.min(Math.max(0,d.cur||0),questions.length-1),
     isPractice:!!d.isPractice,endTime:d.endTime,restarts:(sit&&sit.restarts)||0,violations:d.violations||0,
-    optOrder:decodeOptOrders(sit&&sit.optOrder,questions.length)
-      ||decodeOptOrders(d.optOrder,questions.length)||buildOptOrders(questions),
     overlayCount:d.overlayCount||0,reloads:(d.reloads||0)+1,disqualified:false,live:true,resumed:true,gate:d.gate||null,
     needCode:!!(test&&test.needCode),codeSeq:d.codeSeq||0};
   EXCODE_TEST=d.testId;
@@ -9835,22 +9781,11 @@ async function demandCode(seq){
    the same time left on it. */
 function sittingId(testId,uid){ return String(testId)+"_"+String(uid||""); }
 function sittingRef(testId){ return db.collection("sittings").doc(sittingId(testId,ME&&ME.uid)); }
-/* undefined means the question could not be answered — never treat that as "no sitting".
-   A weak signal in a classroom of forty phones is ordinary, so it is asked more than once
-   before anybody is told anything. */
-async function readSitting(testId,tries){
-  const n=tries||3;
-  let last=null;
-  for(let i=0;i<n;i++){
-    try{ const d=await sittingRef(testId).get(); return d.exists?Object.assign({id:d.id},d.data()):null; }
-    catch(e){ last=e; if(i<n-1) await new Promise(r=>setTimeout(r,700*(i+1))); }
-  }
-  console.warn("sitting read failed",last);
-  SIT_LAST_ERR=errMsg(last);
-  return undefined;
+/* undefined means the question could not be answered — never treat that as "no sitting". */
+async function readSitting(testId){
+  try{ const d=await sittingRef(testId).get(); return d.exists?Object.assign({id:d.id},d.data()):null; }
+  catch(e){ console.warn("sitting read failed",e); return undefined; }
 }
-/* why the last check could not be made, written onto the paper if one is sat anyway */
-let SIT_LAST_ERR=null;
 /* The paper's own closing time caps the clock: a student opening a 60-minute paper ten minutes
    before it shuts gets ten minutes, not sixty and a quiet half hour after everyone has gone. */
 function tsMillis(t){
@@ -9867,11 +9802,10 @@ function sittingEndFor(test,from){
   if(close&&close<end) end=close;
   return end;
 }
-async function openSitting(test,order,optOrder){
+async function openSitting(test,order){
   const doc={testId:test.id,testTitle:test.title||"",studentUid:ME.uid,studentName:ME.name||"",
     studentClass:ME.class||"",centreId:ME.centreId||"",durationMin:(test.duration||60),
-    endTime:sittingEndFor(test),order:(order||[]).slice(),
-    optOrder:encodeOptOrders(optOrder),submitted:false,restarts:0,
+    endTime:sittingEndFor(test),order:(order||[]).slice(),submitted:false,restarts:0,
     startedAt:firebase.firestore.FieldValue.serverTimestamp(),
     lastSeenAt:firebase.firestore.FieldValue.serverTimestamp()};
   await sittingRef(test.id).set(doc);
@@ -9886,11 +9820,6 @@ async function closeSitting(testId){
     submittedAt:firebase.firestore.FieldValue.serverTimestamp()}); }catch(_){}
 }
 function minsLeft(end){ return Math.max(0,Math.round((end-Date.now())/60000)); }
-/* set when a paper was opened without the server being able to say whether it had been
-   begun before — the paper is sat, and this goes on it */
-let EXAM_UNCHECKED=null;
-/* why the server could not mark the last paper, written onto it so the office can see */
-let MARK_FALLBACK=null;
 async function startTest(testId){
   try{
     const doc=await db.collection("tests").doc(testId).get();
@@ -9900,16 +9829,11 @@ async function startTest(testId){
     if(!(t.questionIds||[]).length){ alert("This paper has no questions in it yet. Please tell your centre."); return; }
     /* Has this student begun this paper already — on any device, in any browser? The server
        is asked, not this phone. */
-    let sit=await readSitting(testId);
-    /* The check could not be made at all. A paper that will not open is far worse than a paper
-       that opens without its guard: a hall full of students cannot sit an exam while somebody
-       works out what is wrong with a database rule. So the paper opens, the fact that the check
-       failed is written on it, and the office sees it on the invigilation report. */
-    let unchecked=false;
+    const sit=await readSitting(testId);
     if(sit===undefined){
-      unchecked=true;
-      sit=savedExamFor(testId,false)?null:null;      // fall back to whatever this device knows
-    }
+      alert("This test couldn't check whether you have already begun it, so it can't be opened.\n\n"
+        +"Check your internet connection and tap the test again. If it keeps happening, tell your centre.");
+      return; }
     if(sit&&sit.submitted){
       alert("You have already handed this paper in.\n\nIt cannot be opened a second time.");
       return; }
@@ -9929,7 +9853,6 @@ async function startTest(testId){
        browser, a private window. They go back into the same paper with the time that is left,
        and the start is counted. */
     const restarting=!!sit;
-    EXAM_UNCHECKED=unchecked?(SIT_LAST_ERR||"the check could not be made"):null;
     // the code the teacher has read out in the room — asked for before anything else
     let codeSeq=0;
     if(t.needCode){
@@ -9973,14 +9896,10 @@ async function launchExam(test,isPractice,gate,codeSeq,sit){
   if(sit&&(sit.order||[]).length){
     const back=(await getQuestionDocsInOrder(sit.order)).filter(Boolean);
     if(back.length){
-      /* the order was fixed when the paper was first opened, so it is kept exactly — only the
-         section headings are worked out again */
-      const chapMap=chapterSubjectMap(test.exam,test.class||test.cls);
       const blocks=[];
-      back.forEach((q,i)=>{ q.paperSubject=paperSubjectOf(q,test.exam,chapMap);
-        const last=blocks[blocks.length-1];
-        if(last&&last.subject===q.paperSubject) last.count++;
-        else blocks.push({subject:q.paperSubject,start:i,count:1}); });
+      back.forEach((q,i)=>{ const last=blocks[blocks.length-1];
+        if(last&&last.subject===(q.subject||"")) last.count++;
+        else blocks.push({subject:q.subject||"",start:i,count:1}); });
       startExamWith(test,back,blocks,isPractice,gate,codeSeq,sit);
       return;
     }
@@ -9989,17 +9908,22 @@ async function launchExam(test,isPractice,gate,codeSeq,sit){
   let questions=await getQuestionDocs(ids);
   if(!questions.length){ alert("The questions for this paper can't be opened — they may have been removed from the question bank. Please tell your centre."); return; }
   if(questions.length<ids.length) console.warn(`${ids.length-questions.length} question(s) of this paper are no longer in the bank`);
-  // Each subject sits together as its own section, in the exam's own order, like the real
-  // paper — with the order inside a section shuffled for this student.
-  const laid=layOutPaper(questions,test.exam,test.class||test.cls);
-  const grouped=laid.questions, subjectBlocks=laid.subjectBlocks;
-  /* the start goes on the server before a single question is shown, with the order the
-     questions were put in AND the order this student's choices were laid out in */
+  // Group by subject so each subject sits together as its own section (like the real exam paper),
+  // while still randomising the ORDER within each subject per attempt — no two students see the same order.
+  const bySubject={}; questions.forEach(q=>{ (bySubject[q.subject]=bySubject[q.subject]||[]).push(q); });
+  let grouped=[],subjectBlocks=[];
+  const SUBJ_ORDER=["Physics","Chemistry","Mathematics","Biology","Botany","Zoology"];
+  Object.keys(bySubject).sort((a,b)=>{const ia=SUBJ_ORDER.indexOf(a),ib=SUBJ_ORDER.indexOf(b);return (ia<0?99:ia)-(ib<0?99:ib);}).forEach(s=>{
+    const shuffled=shuffle(bySubject[s]);
+    subjectBlocks.push({subject:s,start:grouped.length,count:shuffled.length});
+    grouped=grouped.concat(shuffled);
+  });
+  /* the start goes on the server before a single question is shown */
   if(!isPractice&&test&&test.id&&!sit){
-    try{ sit=await openSitting(test,grouped.map(q=>q.id),buildOptOrders(grouped)); }
+    try{ sit=await openSitting(test,grouped.map(q=>q.id)); }
     catch(e){ console.error("could not record the start",e);
-      /* the same rule again: the paper is sat, and the office is told it went unrecorded */
-      EXAM_UNCHECKED=EXAM_UNCHECKED||errMsg(e); sit=null; }
+      alert("This test couldn't be opened just now.\n\n"+errMsg(e)
+        +"\n\nCheck your internet connection and tap the test again."); return; }
   }
   startExamWith(test,grouped,subjectBlocks,isPractice,gate,codeSeq,sit);
 }
@@ -10007,18 +9931,14 @@ async function launchExam(test,isPractice,gate,codeSeq,sit){
    with how long left. */
 function startExamWith(test,questions,subjectBlocks,isPractice,gate,codeSeq,sit){
   EXAM={test,questions,subjectBlocks,who:examWho(),answers:{},review:new Set(),locked:new Set(),lockLog:[],cur:0,isPractice,
-    optOrder:decodeOptOrders(sit&&sit.optOrder,questions.length)||buildOptOrders(questions),
     endTime:(sit&&sit.endTime)||sittingEndFor(test),restarts:(sit&&sit.restarts)||0,
-    violations:0,reloads:0,disqualified:false,live:true,gate:gate||null,needCode:!!test.needCode,codeSeq:codeSeq||0,
-    unchecked:EXAM_UNCHECKED||null};
-  EXAM_UNCHECKED=null;
+    violations:0,reloads:0,disqualified:false,live:true,gate:gate||null,needCode:!!test.needCode,codeSeq:codeSeq||0};
   el("examTitle").textContent=test.title;
   el("examScreen").style.display="block"; document.body.style.overflow="hidden";
   document.body.classList.remove("rotate-ok"); askLandscape();
   renderSubjectTabs(); renderPalette(); renderQ(); startTimer();
   attachCheatGuard(); saveExamState(); watchCheckpoints();
   if(!isPractice) setTimeout(()=>warnModal("Before you begin",
-    "Your paper is your own: the questions are in a different order from the student beside you, and so are the four choices. Comparing answers with anybody will give you the wrong one.\n\n"+
     "Stay in this window until you submit.\n\nIf you leave the test — switch apps, minimise it, or open anything on top of it — the question you are on is locked, and its answer can no longer be changed. Notifications that pass in a moment don't lock anything.\n\nThis includes search and assistant panels drawn over the screen: the test can tell when it has been covered, and that is recorded on your paper as malpractice."),150);
 }
 // One shared strike counter for leaving the test AND screenshot / print attempts.
@@ -10177,173 +10097,12 @@ function renderSubjectTabs(){
   }).join("");
 }
 function switchSubjectTab(idx){ const b=EXAM.subjectBlocks[idx]; if(!b) return; EXAM.cur=b.start; renderQ(); }
-/* ---------- which section of the paper a question belongs in ----------
-   A paper has to read Physics, then Chemistry, then Biology (or Maths), whatever the subject
-   written on each question happens to say. The tags are typed in by people in a hurry: a
-   Chemistry question comes in filed under Physics, Botany and Zoology arrive instead of
-   Biology, "Maths" arrives instead of "Mathematics", and sometimes the box is left empty
-   altogether. None of that should decide how the paper reads.
-
-   So the section is worked out: the tag if it is one of this exam's own subjects; otherwise the
-   chapter, looked up in the syllabus, which is what really says whether "Mole Concept" is
-   Chemistry; and failing both, the question goes in a section of its own at the end rather than
-   being scattered through the others.
-
-   This decides the ORDER and the HEADINGS only. The marks are still taken from the question's
-   own subject exactly as before, so nothing about anybody's score changes. */
-const SUBJ_ALIASES={
-  phy:"Physics",physics:"Physics",
-  chem:"Chemistry",chemistry:"Chemistry",
-  math:"Mathematics",maths:"Mathematics",mathematics:"Mathematics",
-  bio:"Biology",biology:"Biology",botany:"Biology",zoology:"Biology",
-  "life science":"Biology","life sciences":"Biology"
-};
-function normSubject(x){
-  const t=String(x==null?"":x).trim().toLowerCase().replace(/[._]+/g," ").replace(/\s+/g," ");
-  if(!t) return "";
-  if(SUBJ_ALIASES[t]) return SUBJ_ALIASES[t];
-  const hit=Object.keys(SUBJ_ALIASES).find(k=>t===k||t.startsWith(k));
-  return hit?SUBJ_ALIASES[hit]:"";
-}
-/* chapter -> subject, for this exam and class, from the syllabus the office keeps */
-function chapterSubjectMap(exam,cls){
-  const map={};
-  const classes=cls==="both"?["11","12"]:[String(cls||"")];
-  const subs=(examSubjects(exam)||[]).concat(["Botany","Zoology"]);
-  subs.forEach(sub=>{
-    classes.forEach(c=>{
-      (topicsFor(exam,c,sub)||[]).forEach(ch=>{
-        const k=chapterKey(ch); if(!k) return;
-        const to=normSubject(sub)||sub;
-        if(!map[k]) map[k]=to;                       // the first subject to claim it keeps it
-      });
-    });
-  });
-  return map;
-}
-/* The section this question goes in. */
-function paperSubjectOf(q,exam,chapMap){
-  const want=new Set((examSubjects(exam)||[]).map(x=>normSubject(x)||x));
-  const tag=normSubject(q&&q.subject);
-  if(tag&&want.has(tag)) return tag;
-  const ch=chapterKey((q&&q.topic)||"");
-  if(ch&&chapMap&&chapMap[ch]&&want.has(chapMap[ch])) return chapMap[ch];
-  if(tag) return tag;                                 // a real subject, just not this exam's
-  return "Other";
-}
-/* The order the sections run in: the exam's own, then anything that did not fit, last. */
-function paperSectionOrder(exam,present){
-  const canon=(examSubjects(exam)||[]).map(x=>normSubject(x)||x);
-  const out=[];
-  canon.forEach(sub=>{ if(present.indexOf(sub)>=0&&out.indexOf(sub)<0) out.push(sub); });
-  present.slice().sort().forEach(sub=>{ if(out.indexOf(sub)<0&&sub!=="Other") out.push(sub); });
-  if(present.indexOf("Other")>=0) out.push("Other");
-  return out;
-}
-/* Lays a set of questions out as a paper: grouped into sections in the exam's own order, with
-   the order inside each section shuffled for this student. */
-function layOutPaper(questions,exam,cls){
-  const chapMap=chapterSubjectMap(exam,cls);
-  const bySubject={};
-  (questions||[]).forEach(q=>{
-    const sub=paperSubjectOf(q,exam,chapMap);
-    q.paperSubject=sub;
-    (bySubject[sub]=bySubject[sub]||[]).push(q);
-  });
-  const order=paperSectionOrder(exam,Object.keys(bySubject));
-  let grouped=[]; const subjectBlocks=[];
-  order.forEach(sub=>{
-    const shuffled=shuffleQuestions(bySubject[sub]);
-    subjectBlocks.push({subject:sub,start:grouped.length,count:shuffled.length});
-    grouped=grouped.concat(shuffled);
-  });
-  return {questions:grouped,subjectBlocks};
-}
-/* ---------- a different paper for every student ----------
-   Two students sitting side by side get the questions in a different order and the four choices
-   in a different order, so "what did you put for 14?" means nothing, and a photographed screen
-   matches nobody. The marking is unaffected: the answer is stored as the choice the BOOK calls
-   it, never as the letter this student happened to see, so every paper already in the database
-   is read exactly as before and nothing has to be converted.
-
-   Two kinds of question are left alone. One whose choices talk about each other — "All of the
-   above", "Both (a) and (c)" — would be made nonsense by moving them. And a question that
-   refers to the one before it is kept next to it, so the pair travel together however the rest
-   of the paper is shuffled. */
-const OPT_REFERS=[
-  /\b(?:all|none|any|both|either|neither)\s+of\s+(?:the\s+)?(?:above|these|them|the\s+options)\b/i,
-  /\ball\s+the\s+above\b/i,
-  /\bnone\s+of\s+the\s+(?:above|given)\b/i,
-  /\b(?:both|only|except)\s*\(?\s*[a-eA-E]\s*\)?\b/i,
-  /\(\s*[a-eA-E]\s*\)\s*(?:,|and|&|\+|or)\s*\(?\s*[a-eA-E]\s*\)?/i,
-  /\b[a-eA-E]\s*(?:,|and|&)\s*[a-eA-E]\s+(?:only|are\s+correct|is\s+correct)\b/i,
-  /\babove\s+(?:is|are)\s+(?:correct|true)\b/i,
-  /\bthe\s+(?:first|second|third|fourth|last)\s+(?:option|choice)\b/i
-];
-function optionsFixed(q){
-  if(!q||isNumericQ(q)) return true;
-  const opts=(q.options||[]).filter(o=>String(o||"").trim()!=="");
-  if(opts.length<2) return true;
-  return opts.some(o=>OPT_REFERS.some(re=>re.test(String(o))));
-}
-/* A question that leans on the one before it — "In the above question…" */
-const LEANS_BACK=/\b(?:the\s+)?(?:above|previous|preceding|last|foregoing)\s+(?:question|problem|case|sum)\b|\bin\s+the\s+above\b|\bfor\s+the\s+above\b|\brefer\s+to\s+the\s+above\b/i;
-function leansOnPrevious(q){
-  if(!q) return false;
-  const t=String(q.text||"")+" "+String(q.directions||"");
-  return LEANS_BACK.test(t);
-}
-/* Questions bundled into the groups that must stay together, in the order they came. */
-function questionChains(list){
-  const chains=[];
-  (list||[]).forEach(q=>{
-    if(chains.length&&leansOnPrevious(q)) chains[chains.length-1].push(q);
-    else chains.push([q]);
-  });
-  return chains;
-}
-function shuffleQuestions(list){
-  const chains=questionChains(list);
-  let out=[];
-  shuffle(chains).forEach(c=>{ out=out.concat(c); });
-  return out;
-}
-/* How this student's four choices are laid out: position on the screen -> the book's own number.
-   A question whose choices refer to each other keeps the book's order exactly. */
-function optOrderFor(q){
-  const n=Math.max(0,optCount(q));
-  const plain=[]; for(let k=0;k<n;k++) plain.push(k);
-  if(optionsFixed(q)) return plain;
-  return shuffle(plain.slice());
-}
-function buildOptOrders(questions){
-  return (questions||[]).map(optOrderFor);
-}
-/* A database row cannot hold a list of lists — Firestore refuses the whole write, which is
-   what stopped a paper being handed in. Each question's layout is a handful of single
-   digits, so it is written as one short word: [2,0,3,1] goes in as "2031". */
-function encodeOptOrders(list){
-  return (list||[]).map(a=>Array.isArray(a)?a.join(""):String(a||""));
-}
-function decodeOptOrders(list,n){
-  if(!Array.isArray(list)) return null;
-  if(typeof n==="number"&&list.length!==n) return null;
-  const out=list.map(x=>Array.isArray(x)            // the old shape, in case one was ever written
-    ? x.map(Number)
-    : String(x==null?"":x).split("").map(Number).filter(v=>isFinite(v)));
-  return out.every(a=>a.length)?out:null;
-}
-/* The one place that turns a position on this student's screen into the book's own number. */
-function optAt(i,p){
-  const map=EXAM&&EXAM.optOrder&&EXAM.optOrder[i];
-  return (map&&map[p]!==undefined)?map[p]:p;
-}
 function renderQ(){
   const i=EXAM.cur,q=EXAM.questions[i],sel=EXAM.answers[i],m=examMarks(EXAM.test.exam,q.subject);
   const lock=isLocked(i);
   const block=EXAM.subjectBlocks[currentBlockIdx()];
   const localNum=block?(i-block.start+1):(i+1), localTotal=block?block.count:EXAM.questions.length;
-  el("qCard").innerHTML=`<div class="q-meta">Question ${localNum} of ${localTotal} · ${esc(q.paperSubject||q.subject||"")} · ${m} mark${m>1?"s":""}${examNeg(EXAM.test.exam)?` · −${examNeg(EXAM.test.exam)} if wrong`:""}</div>
+  el("qCard").innerHTML=`<div class="q-meta">Question ${localNum} of ${localTotal} · ${q.subject} · ${m} mark${m>1?"s":""}${examNeg(EXAM.test.exam)?` · −${examNeg(EXAM.test.exam)} if wrong`:""}</div>
     <p class="q-text">${qLabel(q)}</p>
     ${lock?`<div class="note" style="border-color:var(--danger);background:var(--danger-soft);margin-bottom:12px">🔒 <b>This question is locked.</b> You left the test while it was open, so the answer stays as it was. Carry on with the other questions.</div>`:""}
     <div id="opts">${isNumericQ(q)
@@ -10352,15 +10111,12 @@ function renderQ(){
            <input id="numAns" type="text" inputmode="decimal" autocomplete="off" ${lock?"disabled":""} value="${esc(sel===undefined?"":String(sel))}"
              style="font-size:18px;font-family:'Courier New',monospace;max-width:220px" oninput="pickNum(this.value)"/>
          </div>`
-      : (EXAM.optOrder&&EXAM.optOrder[i]?EXAM.optOrder[i]:q.options.map((_,k)=>k))
-          .map((orig,p)=>`<div class="opt ${sel===orig?'sel':''} ${lock?'locked':''}" ${lock?"":`onclick="pick(${p})"`}><div class="k">${optLetter(p)}</div><div>${fmtMath(q.options[orig],q.subject)}</div></div>`).join("")}</div>`;
+      : q.options.map((o,k)=>`<div class="opt ${sel===k?'sel':''} ${lock?'locked':''}" ${lock?"":`onclick="pick(${k})"`}><div class="k">${optLetter(k)}</div><div>${fmtMath(o,q.subject)}</div></div>`).join("")}</div>`;
   el("reviewBtn").textContent=EXAM.review.has(i)?"Unmark review":"Mark for review";
   { const c=el("clearBtn"); if(c){ const has=(sel!==undefined&&sel!=="")&&!lock; c.disabled=!has; c.style.opacity=has?"1":".45"; } }
   renderSubjectTabs(); renderPalette(); saveExamState();
 }
-/* p is where the choice sits on THIS student's screen; what is stored is the book's own
-   number for it, so the marking and every past paper are untouched. */
-function pick(p){ if(isLocked(EXAM.cur)) return; EXAM.answers[EXAM.cur]=optAt(EXAM.cur,p); renderQ(); }
+function pick(k){ if(isLocked(EXAM.cur)) return; EXAM.answers[EXAM.cur]=k; renderQ(); }
 // typed answers must not redraw the box (that would lose the cursor) — just keep the palette in step
 function pickNum(v){
   if(isLocked(EXAM.cur)) return;
@@ -10438,64 +10194,16 @@ async function submitExam(auto,disqualify){
   /* the sign-in may have slipped away during the paper; give it a chance to come back
      before anything is said to the student */
   if(!authUser()) await waitForAuth(25000);
-
-  /* ---------- the marking happens on the server ----------
-     The page sends only the answers. The marks are worked out on Google's servers, against the
-     questions this student was actually given, and the paper is written there — so a score
-     typed into the phone by hand is no longer a score. The answers are sent as the BOOK's own
-     numbering, which is what the page has been storing all along, so the letters this student
-     happened to see make no difference to the marking.
-
-     If the server cannot be reached, the paper is still written the old way rather than lost:
-     a student is never left holding an exam because a server was busy. Those papers are marked
-     "by the page" so the office can see it happened. */
-  if(!EXAM.isPractice&&EXAM.test&&EXAM.test.id){
-    try{
-      const out=await fnCall({action:"markAttempt",testId:EXAM.test.id,answers:answers,
-        telemetry:{auto:!!auto,disqualified:!!disqualify,violations:EXAM.violations||0,
-          lockedCount:(EXAM.locked?EXAM.locked.size:0),lockLog:(EXAM.lockLog||[]).slice(0,60).map(x=>({q:x.q||0,why:String(x.why||""),at:x.at||0})),
-          overlayCount:EXAM.overlayCount||0,reloads:EXAM.reloads||0,
-          atCentre:EXAM.gate?!!EXAM.gate.matched:null,
-          netEnforced:!!(EXAM.gate&&EXAM.gate.enforce),
-          sitUnchecked:EXAM.unchecked||null,
-          startIp:(EXAM.gate&&EXAM.gate.ip)||null}});
-      if(out&&out.ok){
-        EXAM.live=false; EXAM.sending=false; EXAM.markedBy="server";
-        clearExamState(EXAM.test.id,EXAM.isPractice); detachCheatGuard(); stopCheckpoints();
-        clearInterval(EXAM.timerInt);
-        try{
-          if(disqualify) showMalpracticeResult();
-          else showResult({score:out.score,total:out.total,correct:out.correct,
-            wrong:out.wrong,unattempted:out.unattempted,bySubject:out.bySubject||bySubject});
-        }catch(e){
-          console.error("result screen failed",e);
-          el("examScreen").style.display="none"; document.body.style.overflow="";
-          try{ releaseLandscape(); }catch(_){}
-          setView(`<div class="card" style="max-width:520px;margin:40px auto;text-align:center">
-            <h2 class="serif" style="font-size:22px">Paper handed in ✓</h2>
-            <p class="muted">Your answers have been saved. Your marks will be with your centre.</p>
-            <div class="row center" style="margin-top:16px"><button class="btn" onclick="go('myhome')">Back to my tests</button></div></div>`);
-        }
-        return;
-      }
-    }catch(e){
-      console.warn("the server could not mark this paper, writing it from here instead",e);
-      MARK_FALLBACK=errMsg(e);
-    }
-  }
-
   // every attempt is saved (practice too) so answers can be reviewed later
   try{ await db.collection("attempts").add({testId:EXAM.test.id,testTitle:EXAM.test.title||"",exam:exam||"",isPractice:!!EXAM.isPractice,
       studentUid:W.uid,studentName:W.name||"",studentClass:W.class||"",centreId:W.centreId||"",score,total,correct,wrong,unattempted,
-      lockedCount:(EXAM.locked?EXAM.locked.size:0),lockLog:(EXAM.lockLog||[]).slice(0,60).map(x=>({q:x.q||0,why:String(x.why||""),at:x.at||0})),
+      lockedCount:(EXAM.locked?EXAM.locked.size:0),lockLog:(EXAM.lockLog||[]).slice(0,60),
       overlayCount:EXAM.overlayCount||0,reloads:EXAM.reloads||0,bySubject,
       startIp:(EXAM.gate&&EXAM.gate.ip)||null,
       atCentre:EXAM.gate?!!EXAM.gate.matched:null,
       netEnforced:!!(EXAM.gate&&EXAM.gate.enforce),
-      questionOrder:order,optOrder:encodeOptOrders(EXAM.optOrder||[]),
-      answers,disqualified:!!disqualify,violations:EXAM.violations||0,
-      restarts:EXAM.restarts||0,markedBy:"page",markFallbackReason:MARK_FALLBACK||null,
-      sitUnchecked:EXAM.unchecked||null,
+      questionOrder:order,answers,disqualified:!!disqualify,violations:EXAM.violations||0,
+      restarts:EXAM.restarts||0,
       startedAt:firebase.firestore.Timestamp.fromMillis(startedMs),
       durationMin:durMin,
       timeTakenSec:Math.max(0,Math.round((Date.now()-startedMs)/1000)),
@@ -10590,9 +10298,8 @@ function showResult(r){
         ? `<div class="opt ${sel===undefined||sel===""?"":(numAnswerCorrect(q,sel)?"correct":"wrong")}" style="cursor:default;padding:10px 14px;margin-bottom:8px;display:block">
              <div>Your answer: <b style="font-family:'Courier New',monospace">${sel===undefined||sel===""?"— not attempted":esc(String(sel))}</b></div>
              <div style="margin-top:4px">Correct answer: <b style="font-family:'Courier New',monospace">${esc(numAnswerLabel(q))}</b></div></div>`
-        : ((EXAM.optOrder&&EXAM.optOrder[i])?EXAM.optOrder[i]:opts.map((_,k)=>k))
-          .map((orig,p)=>{let c="";if(orig===q.correct)c="correct";else if(orig===sel)c="wrong";
-        return `<div class="opt ${c}" style="cursor:default;padding:10px 14px;margin-bottom:8px"><div class="k">${optLetter(p)}</div><div>${fmtMath(opts[orig],q.subject)} ${orig===sel?'<b style="font-size:12px">· your answer</b>':''}</div></div>`;}).join("")}
+        : opts.map((o,k)=>{let c="";if(k===q.correct)c="correct";else if(k===sel)c="wrong";
+        return `<div class="opt ${c}" style="cursor:default;padding:10px 14px;margin-bottom:8px"><div class="k">${optLetter(k)}</div><div>${fmtMath(o,q.subject)} ${k===sel?'<b style="font-size:12px">· your answer</b>':''}</div></div>`;}).join("")}
       ${q.solution?`<div class="solution"><b>Solution:</b> ${fmtMath(q.solution,q.subject)}</div>`:""}</div>`;}).join("");
 }
 async function reviewAttempt(attemptId){
@@ -10611,8 +10318,7 @@ async function reviewAttempt(attemptId){
     const missing=questions.filter(q=>!q).length;
     if(missing===questions.length){ alert("The questions from this paper are no longer in the question bank, so the answers can't be shown. Your score is unaffected."); return; }
     const answers={}; if(answersArr) answersArr.forEach((v,i)=>{ if(v!==null&&v!==undefined) answers[i]=v; });
-    EXAM={test:{title:a.testTitle,exam:a.exam,solutionsAt},questions,answers,isPractice:!!a.isPractice,missing,
-      optOrder:decodeOptOrders(a.optOrder,questions.length)};
+    EXAM={test:{title:a.testTitle,exam:a.exam,solutionsAt},questions,answers,isPractice:!!a.isPractice,missing};
     showResult({score:a.score,total:a.total,correct:a.correct,wrong:a.wrong,unattempted:a.unattempted,disqualified:!!a.disqualified});
   }catch(e){ console.error("reviewAttempt failed",e); alert("Couldn't open the answers.\n\n"+errMsg(e)+"\n\nPlease try again — if it keeps happening, show this message to your centre."); }
 }
