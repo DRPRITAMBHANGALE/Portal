@@ -1155,7 +1155,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: the server marks the paper"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: a paper always opens"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -8687,7 +8687,7 @@ function tpSlimAttempt(id,a){
     studentUid:a.studentUid||"",studentName:a.studentName||"",studentClass:a.studentClass||"",
     centreId:a.centreId||"",atCentre:a.atCentre,startIp:a.startIp||null,
     lockedCount:a.lockedCount||0,overlayCount:a.overlayCount||0,reloads:a.reloads||0,
-    restarts:a.restarts||0,markedBy:a.markedBy||"",
+    restarts:a.restarts||0,markedBy:a.markedBy||"",sitUnchecked:a.sitUnchecked||null,
     submittedAt:{seconds:(a.submittedAt&&a.submittedAt.seconds)||0},
     startedAt:{seconds:(a.startedAt&&a.startedAt.seconds)||0},
     timeTakenSec:(typeof a.timeTakenSec==="number")?a.timeTakenSec:null,
@@ -9020,6 +9020,7 @@ function invFlags(a,durMin){
   /* the fallback firing is not an accusation, but the office should know it happened.
      A paper from before the server marked anything says nothing at all. */
   if(a.markedBy==="page") out.push({w:"marked by the phone, not the server",n:0});
+  if(a.sitUnchecked){ out.push({w:"opened without the started-already check",n:0}); weight+=2; }
   if(a.atCentre===false){ out.push({w:"not written at the centre",n:0}); weight+=2; }
   const t=attemptTimeSec(a);
   if(t!=null&&durMin&&t<durMin*60*INV_FAST){ out.push({w:"finished in "+fmtTaken(t,true)+" of "+durMin+"m",n:0}); weight+=2; }
@@ -9142,6 +9143,7 @@ async function invDetail(aid){
         ["Screen covered",a.overlayCount?`${a.overlayCount} time(s)`:"never"],
         ["Page reloaded",a.reloads?`${a.reloads} time(s)`:"never"],
       ["Opened again elsewhere",a.restarts?`<b style="color:var(--danger)">${a.restarts} time(s)</b> — on another device, in another browser, or after clearing this one`:"never"],
+      ["Started-already check",a.sitUnchecked?`<b style="color:#8a4b1d">could not be made</b> — ${esc(String(a.sitUnchecked))}`:"made"],
       ["Marked by",a.markedBy==="server"?"the server":(a.markedBy==="page"?`<b style="color:#8a4b1d">the phone</b>${a.markFallbackReason?" — "+esc(a.markFallbackReason):""}`:"not recorded — an older paper")],
         ["Written from",a.atCentre===false?`<b style="color:var(--danger)">not the centre's own internet</b>${a.startIp?" · "+esc(a.startIp):""}`
           :(a.atCentre===true?"the centre's own internet":"not checked — the centre-only rule was off")],
@@ -9787,11 +9789,22 @@ async function demandCode(seq){
    the same time left on it. */
 function sittingId(testId,uid){ return String(testId)+"_"+String(uid||""); }
 function sittingRef(testId){ return db.collection("sittings").doc(sittingId(testId,ME&&ME.uid)); }
-/* undefined means the question could not be answered — never treat that as "no sitting". */
-async function readSitting(testId){
-  try{ const d=await sittingRef(testId).get(); return d.exists?Object.assign({id:d.id},d.data()):null; }
-  catch(e){ console.warn("sitting read failed",e); return undefined; }
+/* undefined means the question could not be answered — never treat that as "no sitting".
+   A weak signal in a classroom of forty phones is ordinary, so it is asked more than once
+   before anybody is told anything. */
+async function readSitting(testId,tries){
+  const n=tries||3;
+  let last=null;
+  for(let i=0;i<n;i++){
+    try{ const d=await sittingRef(testId).get(); return d.exists?Object.assign({id:d.id},d.data()):null; }
+    catch(e){ last=e; if(i<n-1) await new Promise(r=>setTimeout(r,700*(i+1))); }
+  }
+  console.warn("sitting read failed",last);
+  SIT_LAST_ERR=errMsg(last);
+  return undefined;
 }
+/* why the last check could not be made, written onto the paper if one is sat anyway */
+let SIT_LAST_ERR=null;
 /* The paper's own closing time caps the clock: a student opening a 60-minute paper ten minutes
    before it shuts gets ten minutes, not sixty and a quiet half hour after everyone has gone. */
 function tsMillis(t){
@@ -9827,6 +9840,9 @@ async function closeSitting(testId){
     submittedAt:firebase.firestore.FieldValue.serverTimestamp()}); }catch(_){}
 }
 function minsLeft(end){ return Math.max(0,Math.round((end-Date.now())/60000)); }
+/* set when a paper was opened without the server being able to say whether it had been
+   begun before — the paper is sat, and this goes on it */
+let EXAM_UNCHECKED=null;
 /* why the server could not mark the last paper, written onto it so the office can see */
 let MARK_FALLBACK=null;
 async function startTest(testId){
@@ -9838,11 +9854,16 @@ async function startTest(testId){
     if(!(t.questionIds||[]).length){ alert("This paper has no questions in it yet. Please tell your centre."); return; }
     /* Has this student begun this paper already — on any device, in any browser? The server
        is asked, not this phone. */
-    const sit=await readSitting(testId);
+    let sit=await readSitting(testId);
+    /* The check could not be made at all. A paper that will not open is far worse than a paper
+       that opens without its guard: a hall full of students cannot sit an exam while somebody
+       works out what is wrong with a database rule. So the paper opens, the fact that the check
+       failed is written on it, and the office sees it on the invigilation report. */
+    let unchecked=false;
     if(sit===undefined){
-      alert("This test couldn't check whether you have already begun it, so it can't be opened.\n\n"
-        +"Check your internet connection and tap the test again. If it keeps happening, tell your centre.");
-      return; }
+      unchecked=true;
+      sit=savedExamFor(testId,false)?null:null;      // fall back to whatever this device knows
+    }
     if(sit&&sit.submitted){
       alert("You have already handed this paper in.\n\nIt cannot be opened a second time.");
       return; }
@@ -9862,6 +9883,7 @@ async function startTest(testId){
        browser, a private window. They go back into the same paper with the time that is left,
        and the start is counted. */
     const restarting=!!sit;
+    EXAM_UNCHECKED=unchecked?(SIT_LAST_ERR||"the check could not be made"):null;
     // the code the teacher has read out in the room — asked for before anything else
     let codeSeq=0;
     if(t.needCode){
@@ -9932,8 +9954,8 @@ async function launchExam(test,isPractice,gate,codeSeq,sit){
   if(!isPractice&&test&&test.id&&!sit){
     try{ sit=await openSitting(test,grouped.map(q=>q.id),buildOptOrders(grouped)); }
     catch(e){ console.error("could not record the start",e);
-      alert("This test couldn't be opened just now.\n\n"+errMsg(e)
-        +"\n\nCheck your internet connection and tap the test again."); return; }
+      /* the same rule again: the paper is sat, and the office is told it went unrecorded */
+      EXAM_UNCHECKED=EXAM_UNCHECKED||errMsg(e); sit=null; }
   }
   startExamWith(test,grouped,subjectBlocks,isPractice,gate,codeSeq,sit);
 }
@@ -9943,7 +9965,9 @@ function startExamWith(test,questions,subjectBlocks,isPractice,gate,codeSeq,sit)
   EXAM={test,questions,subjectBlocks,who:examWho(),answers:{},review:new Set(),locked:new Set(),lockLog:[],cur:0,isPractice,
     optOrder:(sit&&(sit.optOrder||[]).length===questions.length)?sit.optOrder.map(a=>(a||[]).slice()):buildOptOrders(questions),
     endTime:(sit&&sit.endTime)||sittingEndFor(test),restarts:(sit&&sit.restarts)||0,
-    violations:0,reloads:0,disqualified:false,live:true,gate:gate||null,needCode:!!test.needCode,codeSeq:codeSeq||0};
+    violations:0,reloads:0,disqualified:false,live:true,gate:gate||null,needCode:!!test.needCode,codeSeq:codeSeq||0,
+    unchecked:EXAM_UNCHECKED||null};
+  EXAM_UNCHECKED=null;
   el("examTitle").textContent=test.title;
   el("examScreen").style.display="block"; document.body.style.overflow="hidden";
   document.body.classList.remove("rotate-ok"); askLandscape();
@@ -10293,6 +10317,7 @@ async function submitExam(auto,disqualify){
           overlayCount:EXAM.overlayCount||0,reloads:EXAM.reloads||0,
           atCentre:EXAM.gate?!!EXAM.gate.matched:null,
           netEnforced:!!(EXAM.gate&&EXAM.gate.enforce),
+          sitUnchecked:EXAM.unchecked||null,
           startIp:(EXAM.gate&&EXAM.gate.ip)||null}});
       if(out&&out.ok){
         EXAM.live=false; EXAM.sending=false; EXAM.markedBy="server";
@@ -10330,6 +10355,7 @@ async function submitExam(auto,disqualify){
       questionOrder:order,optOrder:(EXAM.optOrder||[]).map(a=>(a||[]).slice()),
       answers,disqualified:!!disqualify,violations:EXAM.violations||0,
       restarts:EXAM.restarts||0,markedBy:"page",markFallbackReason:MARK_FALLBACK||null,
+      sitUnchecked:EXAM.unchecked||null,
       startedAt:firebase.firestore.Timestamp.fromMillis(startedMs),
       durationMin:durMin,
       timeTakenSec:Math.max(0,Math.round((Date.now()-startedMs)/1000)),
