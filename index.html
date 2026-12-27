@@ -1155,7 +1155,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: what happened while they wrote"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: the clock is kept on the server"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -4058,7 +4058,7 @@ async function selfUploadImport(ready,fixable,fileName,draftTestId){
 function chapterFromFileName(name){
   let s=String(name==null?"":name).replace(/\.(docx|doc)$/i,"");
   s=s.replace(/_+/g," ").replace(/\s+/g," ").trim();
-  s=s.replace(/^[\s.\-–—)\]]*\d{1,3}[\s.\-–—)\]]+/,"");                 // "1." · "01 -" · "(2)"
+  s=s.replace(/^[\s.\-–—([)\]]*\d{1,3}[\s.\-–—)\]]+/,"");               // "1." · "01 -" · "(2)" · "(3) "
   s=s.replace(/^[\s(]*[A-Za-z][\s]*[.)][\s]+(?=[A-Z])/,"");              // "A. Reproduction in Organisms"
   /* Windows adds " - Copy" when a file is duplicated, and the copy is the same chapter. */
   s=s.replace(/[\s\-–—_]*\bcopy\b[\s]*(?:\(\s*\d+\s*\))?[\s]*$/i,"");
@@ -4072,7 +4072,9 @@ function chapterFromFileName(name){
      both files land together. */
   s=s.replace(/[\s_\-–—,(]*\bpart\b[\s.\-–—:_]*(?:[ivx]{1,4}|\d{1,2}|[a-d])[\s)]*$/i,"");
   s=s.replace(/[\s.\-–—_]*\d{1,2}[-\/.]\d{1,2}[-\/.]\d{2,4}\s*$/,"");             // a date on the end
-  return s.replace(/\s+/g," ").replace(/[\s\-–—_,:]+$/,"").trim();
+  s=s.replace(/\s+/g," ").replace(/[\s\-–—_,:]+$/,"").trim();
+  /* "12.docx" leaves nothing but its own number behind, which names no chapter. */
+  return /^\d{1,3}$/.test(s)?"":s;
 }
 
 /* The database is filled from books, and a book says a good deal about how hard a question is:
@@ -8683,6 +8685,7 @@ function tpSlimAttempt(id,a){
     studentUid:a.studentUid||"",studentName:a.studentName||"",studentClass:a.studentClass||"",
     centreId:a.centreId||"",atCentre:a.atCentre,startIp:a.startIp||null,
     lockedCount:a.lockedCount||0,overlayCount:a.overlayCount||0,reloads:a.reloads||0,
+    restarts:a.restarts||0,
     submittedAt:{seconds:(a.submittedAt&&a.submittedAt.seconds)||0},
     startedAt:{seconds:(a.startedAt&&a.startedAt.seconds)||0},
     timeTakenSec:(typeof a.timeTakenSec==="number")?a.timeTakenSec:null,
@@ -8940,6 +8943,9 @@ function invFlags(a,durMin){
   if(cov){ out.push({w:cov===1?"screen covered once":"screen covered "+cov+" times",n:cov}); weight+=cov*3; }
   const rel=a.reloads||0;
   if(rel){ out.push({w:rel===1?"reloaded once":"reloaded "+rel+" times",n:rel}); weight+=rel; }
+  const res=a.restarts||0;
+  if(res){ out.push({w:res===1?"opened again on another device or browser"
+    :"opened again on another device or browser "+res+" times",n:res}); weight+=res*5; }
   if(a.atCentre===false){ out.push({w:"not written at the centre",n:0}); weight+=2; }
   const t=attemptTimeSec(a);
   if(t!=null&&durMin&&t<durMin*60*INV_FAST){ out.push({w:"finished in "+fmtTaken(t,true)+" of "+durMin+"m",n:0}); weight+=2; }
@@ -8976,7 +8982,7 @@ async function loadInvigilation(){
       if(a.disqualified) g.dq++; else if(!weight) g.clean++;
       g.rows.push({aid:a.id,name:stu.name,centre:tpCentreOf(a,stu),cls:stu.class,
         violations:a.violations||0,locked:a.lockedCount||0,covered:a.overlayCount||0,
-        reloads:a.reloads||0,atCentre:a.atCentre,startIp:a.startIp||null,
+        reloads:a.reloads||0,restarts:a.restarts||0,atCentre:a.atCentre,startIp:a.startIp||null,
         timeSec:attemptTimeSec(a),durMin:a.durationMin||g.durMin,
         score:a.score||0,total:a.total||0,dq:!!a.disqualified,flags,weight});
     });
@@ -8986,7 +8992,25 @@ async function loadInvigilation(){
       g.rows.sort((a,b)=>b.weight-a.weight||(a.name||"").localeCompare(b.name||""));
       g.shown=onlyFlagged?g.rows.filter(r=>r.weight>0):g.rows;
     });
-    if(onlyFlagged) list=list.filter(g=>g.shown.length);
+    /* A paper opened and never handed in leaves no attempt at all, so it would never appear
+       on a report built from attempts. The sittings say who opened each one. */
+    const handedIn={};
+    list.forEach(g=>{ handedIn[g.id]=new Set(g.rows.map(r=>r.name)); });
+    for(const g of list){
+      g.openedNotIn=[];
+      try{
+        const snap=await db.collection("sittings").where("testId","==",g.id).get();
+        snap.forEach(d=>{ const x=d.data()||{};
+          if(x.submitted) return;
+          const stu={name:x.studentName||"",class:x.studentClass||"",centreId:x.centreId||""};
+          if(f.cls&&stu.class&&stu.class!==f.cls) return;
+          if(f.centre&&stu.centreId!==f.centre) return;
+          g.openedNotIn.push(Object.assign(stu,{endTime:x.endTime||0,restarts:x.restarts||0}));
+        });
+        g.openedNotIn.sort((a,b)=>(a.name||"").localeCompare(b.name||""));
+      }catch(e){ g.openedNotIn=null; }
+    }
+    if(onlyFlagged) list=list.filter(g=>g.shown.length||(g.openedNotIn||[]).length);
     setBtn("ivBtn",false,"Show the report");
     const meta={cls:f.cls?clsLabel(f.cls):"Class 11 & 12",
       centre:f.centre?centreName(f.centre):"All centres",onlyFlagged:!!onlyFlagged};
@@ -9002,7 +9026,8 @@ async function loadInvigilation(){
     el("ivResults").innerHTML=list.map(g=>`<div class="card" style="margin-bottom:16px">
       <h3 class="serif" style="margin:0 0 2px;font-size:19px">${esc(g.title)}</h3>
       <p class="muted" style="margin:0 0 10px;font-size:12.5px">${examTag(g.exam)} · ${g.sat} sat it · <b style="color:#15643a">${g.clean} with nothing noted</b> · <b style="color:#8a4b1d">${g.flagged} with something against them</b>${g.dq?` · <b style="color:var(--danger)">${g.dq} auto-submitted as malpractice</b>`:""}${g.durMin?` · ${g.durMin} min paper`:""}${g.when?" · "+new Date(g.when*1000).toLocaleDateString():""}</p>
-      ${tableHTML(["","Student","Centre","Class","Warnings","Locked","Covered","Reloads","Where","Time","Score","What happened"],
+      ${(g.openedNotIn&&g.openedNotIn.length)?`<div class="note" style="margin-bottom:10px;color:#822f22;background:#f9efec;border-color:#e4c8c0"><b>${g.openedNotIn.length} opened this paper and never handed it in.</b> They saw the questions; no marks were ever sent. ${esc(g.openedNotIn.map(x=>x.name+(x.restarts?" ("+x.restarts+"× re-opened)":"")).join(" · "))}</div>`:""}
+      ${tableHTML(["","Student","Centre","Class","Warnings","Locked","Covered","Reloads","Re-opened","Where","Time","Score","What happened"],
         g.shown.map(r=>{ const lv=invLevel(r,r.weight);
           return [`<span class="tag" style="background:${lv.bg};color:${lv.fg};white-space:nowrap">${esc(lv.label)}</span>`,
             `<b>${esc(r.name)}</b>`,centreName(r.centre),clsLabel(r.cls)||"—",
@@ -9010,13 +9035,14 @@ async function loadInvigilation(){
             r.locked?`<b>${LOCK_ICON}${r.locked}</b>`:`<span class="muted">—</span>`,
             r.covered?`<b style="color:var(--danger)">${r.covered}</b>`:`<span class="muted">—</span>`,
             r.reloads?`${r.reloads}`:`<span class="muted">—</span>`,
+            r.restarts?`<b style="color:var(--danger)">${r.restarts}</b>`:`<span class="muted">—</span>`,
             invWhere(r),
             `<span style="white-space:nowrap">${fmtTakenOf(r.timeSec,r.durMin,true)}</span>`,
             r.dq?`<span class="muted">—</span>`:`${r.score}/${r.total}`,
             r.flags.length?`<span style="font-size:12px">${esc(r.flags.map(x=>x.w).join(" · "))}</span> <button class="btn ghost sm" style="width:auto" onclick="invDetail('${r.aid}')">Details</button>`
                           :`<span class="muted">—</span>`];}),"dense")}
       </div>`).join("")
-      +`<p class="muted" style="font-size:12px"><b>Warnings</b> are the three given for leaving the test, a keyboard screenshot or printing — a fourth auto-submits the paper. <b>Locked</b> questions were open when the student left the test or something covered it; the answer stays as it stood. <b>Covered</b> counts an assistant or search panel drawn over the paper. <b>Where</b> is only known for papers sat under the "tests only at the centre" rule.</p>`;
+      +`<p class="muted" style="font-size:12px"><b>Warnings</b> are the three given for leaving the test, a keyboard screenshot or printing — a fourth auto-submits the paper. <b>Locked</b> questions were open when the student left the test or something covered it; the answer stays as it stood. <b>Re-opened</b> counts the times the paper was opened again on another device, in another browser, or after this one was cleared — the clock and the questions stay as they were, but it is recorded. <b>Covered</b> counts an assistant or search panel drawn over the paper. <b>Where</b> is only known for papers sat under the "tests only at the centre" rule.</p>`;
   }catch(e){ el("ivResults").innerHTML=errBox(e); setBtn("ivBtn",false,"Show the report"); }
 }
 const LOCK_ICON="🔒 ";
@@ -9040,6 +9066,7 @@ async function invDetail(aid){
         ["Questions locked",String(a.lockedCount||0)],
         ["Screen covered",a.overlayCount?`${a.overlayCount} time(s)`:"never"],
         ["Page reloaded",a.reloads?`${a.reloads} time(s)`:"never"],
+      ["Opened again elsewhere",a.restarts?`<b style="color:var(--danger)">${a.restarts} time(s)</b> — on another device, in another browser, or after clearing this one`:"never"],
         ["Written from",a.atCentre===false?`<b style="color:var(--danger)">not the centre's own internet</b>${a.startIp?" · "+esc(a.startIp):""}`
           :(a.atCentre===true?"the centre's own internet":"not checked — the centre-only rule was off")],
         ["Started",fmtDate(a.startedAt)],
@@ -9059,9 +9086,9 @@ function printInvigilation(){
   const {meta,list}=INV_LAST;
   const body=list.map(g=>`<h2 class="sec">${esc(g.title)}</h2>
     <p class="sub">${g.sat} sat it · ${g.clean} with nothing noted · ${g.flagged} with something against them${g.dq?` · ${g.dq} auto-submitted as malpractice`:""}${g.durMin?` · ${g.durMin} min paper`:""}</p>
-    <table><thead><tr>${["Student","Centre","Class","Warnings","Locked","Covered","Reloads","Where","Time","Score","What happened"].map(h=>`<th>${h}</th>`).join("")}</tr></thead>
+    <table><thead><tr>${["Student","Centre","Class","Warnings","Locked","Covered","Reloads","Re-opened","Where","Time","Score","What happened"].map(h=>`<th>${h}</th>`).join("")}</tr></thead>
     <tbody>${g.shown.map(r=>`<tr>${[esc(r.name),esc(centreName(r.centre)),esc(clsLabel(r.cls)||"—"),
-      r.violations?r.violations+" of 3":"—",r.locked||"—",r.covered||"—",r.reloads||"—",
+      r.violations?r.violations+" of 3":"—",r.locked||"—",r.covered||"—",r.reloads||"—",r.restarts||"—",
       r.atCentre===false?"NOT at the centre":(r.atCentre===true?"at the centre":"not checked"),
       fmtTakenOf(r.timeSec,r.durMin,false),r.dq?"—":`${r.score}/${r.total}`,
       esc(r.flags.map(x=>x.w).join("; "))||"—"].map(c=>`<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table>`).join("");
@@ -9477,9 +9504,14 @@ function findSavedExam(){
   }catch(_){ return null; }
 }
 // Picked up the moment the student's screen opens, so a reload lands straight back in the paper.
-async function resumeSavedExam(saved){
+async function resumeSavedExam(saved,sit){
   if(EXAM&&EXAM.live) return false;
-  const d=saved||findSavedExam(); if(!d) return false;
+  let d=saved||findSavedExam(); if(!d) return false;
+  /* The copy on the phone says when this paper finishes, and the phone is the student's.
+     The server's own figure wins wherever the two disagree. */
+  if(sit===undefined&&!d.isPractice&&d.testId){ try{ sit=await readSitting(d.testId); }catch(_){ sit=null; } }
+  if(sit&&sit.submitted){ clearExamState(d.testId,d.isPractice); return false; }
+  if(sit&&sit.endTime) d=Object.assign({},d,{endTime:Math.min(d.endTime,sit.endTime)});
   let test=null;
   try{
     if(d.isPractice){
@@ -9507,7 +9539,7 @@ async function resumeSavedExam(saved){
   EXAM={test,questions,subjectBlocks,who:examWho(d.uid),
     answers:d.answers||{},review:new Set(d.review||[]),locked:new Set(d.locked||[]),
     lockLog:d.lockLog||[],cur:Math.min(Math.max(0,d.cur||0),questions.length-1),
-    isPractice:!!d.isPractice,endTime:d.endTime,violations:d.violations||0,
+    isPractice:!!d.isPractice,endTime:d.endTime,restarts:(sit&&sit.restarts)||0,violations:d.violations||0,
     overlayCount:d.overlayCount||0,reloads:(d.reloads||0)+1,disqualified:false,live:true,resumed:true,gate:d.gate||null,
     needCode:!!(test&&test.needCode),codeSeq:d.codeSeq||0};
   EXCODE_TEST=d.testId;
@@ -9662,6 +9694,55 @@ async function demandCode(seq){
   DEMANDING=false;
   if(got!=null&&EXAM){ EXAM.codeSeq=got; saveExamState(); }
 }
+/* ---------- one sitting per student per paper, written where the student cannot reach it ----
+   Everything that said a paper had been begun used to live in that phone's own storage, and a
+   phone's storage is the student's to clear. Close the tab, wait out your own hour, come back:
+   a fresh paper, a fresh hour, and nothing anywhere to say the first sitting ever happened.
+   So the start is written down on the server. The clock and the order the questions were put in
+   are fixed at that moment and handed back on whatever device turns up afterwards — clearing the
+   browser, opening a private window or picking up another phone all land in the same paper, with
+   the same time left on it. */
+function sittingId(testId,uid){ return String(testId)+"_"+String(uid||""); }
+function sittingRef(testId){ return db.collection("sittings").doc(sittingId(testId,ME&&ME.uid)); }
+/* undefined means the question could not be answered — never treat that as "no sitting". */
+async function readSitting(testId){
+  try{ const d=await sittingRef(testId).get(); return d.exists?Object.assign({id:d.id},d.data()):null; }
+  catch(e){ console.warn("sitting read failed",e); return undefined; }
+}
+/* The paper's own closing time caps the clock: a student opening a 60-minute paper ten minutes
+   before it shuts gets ten minutes, not sixty and a quiet half hour after everyone has gone. */
+function tsMillis(t){
+  if(!t) return null;
+  if(t.toDate) return t.toDate().getTime();
+  if(typeof t.seconds==="number") return t.seconds*1000;
+  if(typeof t==="number") return t;
+  return null;
+}
+function sittingEndFor(test,from){
+  const mins=(test&&test.duration)||60;
+  let end=(from||Date.now())+mins*60*1000;
+  const close=tsMillis(test&&test.endAt);
+  if(close&&close<end) end=close;
+  return end;
+}
+async function openSitting(test,order){
+  const doc={testId:test.id,testTitle:test.title||"",studentUid:ME.uid,studentName:ME.name||"",
+    studentClass:ME.class||"",centreId:ME.centreId||"",durationMin:(test.duration||60),
+    endTime:sittingEndFor(test),order:(order||[]).slice(),submitted:false,restarts:0,
+    startedAt:firebase.firestore.FieldValue.serverTimestamp(),
+    lastSeenAt:firebase.firestore.FieldValue.serverTimestamp()};
+  await sittingRef(test.id).set(doc);
+  return doc;
+}
+async function noteRestart(testId){
+  try{ await sittingRef(testId).update({restarts:firebase.firestore.FieldValue.increment(1),
+    lastSeenAt:firebase.firestore.FieldValue.serverTimestamp()}); }catch(_){}
+}
+async function closeSitting(testId){
+  try{ await sittingRef(testId).update({submitted:true,
+    submittedAt:firebase.firestore.FieldValue.serverTimestamp()}); }catch(_){}
+}
+function minsLeft(end){ return Math.max(0,Math.round((end-Date.now())/60000)); }
 async function startTest(testId){
   try{
     const doc=await db.collection("tests").doc(testId).get();
@@ -9669,11 +9750,32 @@ async function startTest(testId){
     const t=effWindow({id:testId,...doc.data()},ME.centreId);
     if(testStatus(t)!=="open"){ alert(testStatus(t)==="scheduled"?"This test hasn't opened yet for your centre.":"This test has closed for your centre."); return; }
     if(!(t.questionIds||[]).length){ alert("This paper has no questions in it yet. Please tell your centre."); return; }
+    /* Has this student begun this paper already — on any device, in any browser? The server
+       is asked, not this phone. */
+    const sit=await readSitting(testId);
+    if(sit===undefined){
+      alert("This test couldn't check whether you have already begun it, so it can't be opened.\n\n"
+        +"Check your internet connection and tap the test again. If it keeps happening, tell your centre.");
+      return; }
+    if(sit&&sit.submitted){
+      alert("You have already handed this paper in.\n\nIt cannot be opened a second time.");
+      return; }
+    if(sit&&Date.now()>=sit.endTime){
+      /* their own time is up, even though the paper is still open to the others */
+      const lapsed=savedExamFor(testId,false);
+      if(lapsed&&await resumeSavedExam(lapsed,sit)) return;      // picks it up and hands it in
+      alert("Your time for this paper is over.\n\nIt was begun earlier and ran for "
+        +(sit.durationMin||"")+" minutes. Tell your centre if you think this is wrong.");
+      return; }
     // Already sitting this paper on this device? Then this is not a start, it is a return to it —
     // after a reload, a dropped signal, a phone that put the browser to sleep. Let them straight
     // back in: the connection check is for opening a paper, never for taking one away.
     { const prev=savedExamFor(testId,false);
-      if(prev&&await resumeSavedExam(prev)) return; }
+      if(prev&&await resumeSavedExam(prev,sit)) return; }
+    /* No copy on this device, but the server says it was begun: a different phone, a cleared
+       browser, a private window. They go back into the same paper with the time that is left,
+       and the start is counted. */
+    const restarting=!!sit;
     // the code the teacher has read out in the room — asked for before anything else
     let codeSeq=0;
     if(t.needCode){
@@ -9692,16 +9794,39 @@ async function startTest(testId){
     if(gate&&gate.allow===false){
       alert("This test can only be taken at the centre.\n\nYou are not on "+centreName(ME.centreId)+"'s internet connection, so the paper cannot be opened from here.\n\nConnect to the centre's WiFi and try again.");
       return; }
-    await launchExam(t,false,gate,codeSeq);
+    if(restarting){
+      await noteRestart(testId);
+      sit.restarts=(sit.restarts||0)+1;     // so the paper itself records this one too
+      warnModal("Picking up where this paper was left",
+        "This paper was already begun on another device or in another browser.\n\n"
+        +"You are going back into the same paper, with the same questions in the same order, and "
+        +minsLeft(sit.endTime)+" minute(s) left of your own time \u2014 not a fresh paper.\n\n"
+        +"Starting again has been recorded on your paper.");
+    }
+    await launchExam(t,false,gate,codeSeq,sit);
   }catch(e){ console.error("startTest failed",e); alert("Could not start the test.\n\n"+errMsg(e)+"\n\nCheck your internet connection and try again — if it keeps happening, show this message to your centre."); }
 }
 window.addEventListener("unhandledrejection",e=>{ console.error("Unhandled error:",e&&e.reason); });
 let VIS_HANDLER=null;
-async function launchExam(test,isPractice,gate,codeSeq){
+async function launchExam(test,isPractice,gate,codeSeq,sit){
   const ids=(test&&test.questionIds)||[];
   if(!ids.length){ alert("This paper has no questions in it yet. Please tell your centre."); return; }
   { const prev=test&&test.id?savedExamFor(test.id,isPractice):null;   // already begun on this device
-    if(prev&&await resumeSavedExam(prev)) return; }
+    if(prev&&await resumeSavedExam(prev,sit)) return; }
+  /* Going back into a paper begun elsewhere: the order was fixed when it was first opened,
+     so it is read back rather than shuffled again. A student cannot keep restarting until
+     they like the look of the paper. */
+  if(sit&&(sit.order||[]).length){
+    const back=(await getQuestionDocsInOrder(sit.order)).filter(Boolean);
+    if(back.length){
+      const blocks=[];
+      back.forEach((q,i)=>{ const last=blocks[blocks.length-1];
+        if(last&&last.subject===(q.subject||"")) last.count++;
+        else blocks.push({subject:q.subject||"",start:i,count:1}); });
+      startExamWith(test,back,blocks,isPractice,gate,codeSeq,sit);
+      return;
+    }
+  }
   // fetch in batches so a long paper on a weak connection doesn't fire 150 requests at once
   let questions=await getQuestionDocs(ids);
   if(!questions.length){ alert("The questions for this paper can't be opened — they may have been removed from the question bank. Please tell your centre."); return; }
@@ -9716,7 +9841,21 @@ async function launchExam(test,isPractice,gate,codeSeq){
     subjectBlocks.push({subject:s,start:grouped.length,count:shuffled.length});
     grouped=grouped.concat(shuffled);
   });
-  EXAM={test,questions:grouped,subjectBlocks,who:examWho(),answers:{},review:new Set(),locked:new Set(),lockLog:[],cur:0,isPractice,endTime:Date.now()+test.duration*60*1000,violations:0,reloads:0,disqualified:false,live:true,gate:gate||null,needCode:!!test.needCode,codeSeq:codeSeq||0};
+  /* the start goes on the server before a single question is shown */
+  if(!isPractice&&test&&test.id&&!sit){
+    try{ sit=await openSitting(test,grouped.map(q=>q.id)); }
+    catch(e){ console.error("could not record the start",e);
+      alert("This test couldn't be opened just now.\n\n"+errMsg(e)
+        +"\n\nCheck your internet connection and tap the test again."); return; }
+  }
+  startExamWith(test,grouped,subjectBlocks,isPractice,gate,codeSeq,sit);
+}
+/* Putting the paper on the screen, once it is settled which questions, in which order, and
+   with how long left. */
+function startExamWith(test,questions,subjectBlocks,isPractice,gate,codeSeq,sit){
+  EXAM={test,questions,subjectBlocks,who:examWho(),answers:{},review:new Set(),locked:new Set(),lockLog:[],cur:0,isPractice,
+    endTime:(sit&&sit.endTime)||sittingEndFor(test),restarts:(sit&&sit.restarts)||0,
+    violations:0,reloads:0,disqualified:false,live:true,gate:gate||null,needCode:!!test.needCode,codeSeq:codeSeq||0};
   el("examTitle").textContent=test.title;
   el("examScreen").style.display="block"; document.body.style.overflow="hidden";
   document.body.classList.remove("rotate-ok"); askLandscape();
@@ -9987,6 +10126,7 @@ async function submitExam(auto,disqualify){
       atCentre:EXAM.gate?!!EXAM.gate.matched:null,
       netEnforced:!!(EXAM.gate&&EXAM.gate.enforce),
       questionOrder:order,answers,disqualified:!!disqualify,violations:EXAM.violations||0,
+      restarts:EXAM.restarts||0,
       startedAt:firebase.firestore.Timestamp.fromMillis(startedMs),
       durationMin:durMin,
       timeTakenSec:Math.max(0,Math.round((Date.now()-startedMs)/1000)),
@@ -10019,6 +10159,7 @@ async function submitExam(auto,disqualify){
   }
   // Only now, with the answers safely sent, is the paper let go of.
   EXAM.live=false; EXAM.sending=false;
+  if(!EXAM.isPractice&&EXAM.test&&EXAM.test.id) closeSitting(EXAM.test.id);
   clearExamState(EXAM.test.id,EXAM.isPractice); detachCheatGuard(); stopCheckpoints();
   clearInterval(EXAM.timerInt);
   try{
