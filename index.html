@@ -1155,7 +1155,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: the paper reads as it was written"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: fast toppers, and the paper in order"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -6707,7 +6707,9 @@ function buildPaperDoc(meta,groups,withSolutions){
     .head .ttl{font-size:15px;margin-top:3px}
     .meta{display:flex;justify-content:space-between;font-size:12.5px;margin:8px 2px 4px;flex-wrap:wrap;gap:6px}
     .instr{font-size:11.5px;color:#444;border:1px solid #ccc;background:#fafafa;padding:7px 10px;border-radius:6px;margin-bottom:14px}
-    h2.sec{font-size:15px;background:#1f3d2f;color:#fff;padding:5px 10px;border-radius:5px;margin:18px 0 10px}
+    h2.sec{font-size:15px;background:#e4ebe4;color:#14301f;padding:5px 10px;border-radius:5px;
+      border-left:5px solid #1f3d2f;margin:18px 0 10px;font-weight:bold;
+      -webkit-print-color-adjust:exact;print-color-adjust:exact}
     .q{break-inside:avoid;page-break-inside:avoid;margin:0 0 13px}
     .qh{display:flex;gap:6px;align-items:flex-start} .qh .mk{margin-left:auto;color:#666;font-size:11.5px;white-space:nowrap}
     .opts{display:grid;grid-template-columns:1fr 1fr;gap:2px 18px;margin:5px 0 0 22px}
@@ -8711,30 +8713,102 @@ async function tpReadPaged(query,slim,onEach){
   }
   return n;
 }
-function tpForget(){ TP_ATTEMPTS=null; TP_STUDENTS=null; TP_TESTCLASS=null; }
-async function tpLoadData(onCount){
-  if(!TP_TESTCLASS){
-    /* which class each paper was set for, so a student from another centre can still be put
-       under the right one without reading that centre's student records */
-    const m={};
-    try{ await tpReadPaged(db.collection("tests"),
-      (id,t)=>({id:id,cls:(t&&t.class)||""}),x=>{ m[x.id]=x.cls; }); }catch(e){}
-    TP_TESTCLASS=m;
+function tpForget(){ TP_ATTEMPTS=null; TP_STUDENTS=null; TP_TESTCLASS=null;
+  TP_TESTS=null; TP_TESTS_P=null; TP_BY_TEST={}; }
+/* ---------- which papers exist ----------
+   Sixteen thousand papers have been written, and reading every one of them just to fill a
+   drop-down took minutes and a quarter of a gigabyte. The list of TESTS is a hundred or so
+   small records, so that is what the drop-down is built from; the papers themselves are read
+   only for the test actually being looked at. */
+let TP_TESTS=null, TP_BY_TEST={};
+const TP_MAX_TESTS=25;                 // "Every test" reads this many of the most recent
+function tpSlimTest(id,t){
+  t=t||{};
+  const when=(t.startAt&&t.startAt.seconds)||(t.endAt&&t.endAt.seconds)||0;
+  return {id:id,title:t.title||"(untitled test)",exam:t.exam||"",cls:t.class||"",
+    duration:t.duration||null,scope:t.scope||"",centres:(t.centres||[]).slice(),
+    draft:!!t.draft,isPractice:!!t.isPractice,when:when};
+}
+let TP_TESTS_P=null;
+async function tpLoadTests(){
+  if(TP_TESTS) return TP_TESTS;
+  if(TP_TESTS_P) return TP_TESTS_P;            // two screens asking at once read it once
+  TP_TESTS_P=(async()=>{
+  const out=[];
+  await tpReadPaged(db.collection("tests"),tpSlimTest,x=>{ if(!x.isPractice&&!x.draft) out.push(x); });
+  out.sort((a,b)=>b.when-a.when);
+  TP_TESTS=out;
+  TP_TESTCLASS={}; out.forEach(t=>{ TP_TESTCLASS[t.id]=t.cls; });
+  return out;
+  })().finally(()=>{ TP_TESTS_P=null; });
+  return TP_TESTS_P;
+}
+function tpTestForCentre(t,centre){
+  if(!centre) return true;
+  if(t.scope==="all"||!t.scope) return true;
+  if(t.scope===centre) return true;
+  return (t.centres||[]).includes(centre);
+}
+/* the papers that match what is on the screen, newest first */
+function tpTestsMatching(f){
+  return (TP_TESTS||[]).filter(t=>{
+    if(f.cls&&t.cls&&t.cls!=="both"&&t.cls!==f.cls) return false;
+    if(!tpTestForCentre(t,f.centre)) return false;
+    if(f.from&&t.when&&t.when<f.from-86400) return false;    // a day's slack either side
+    if(f.to&&t.when&&t.when>f.to+86400) return false;
+    return true;
+  });
+}
+/* ---------- the papers written for one test ----------
+   One equality on testId, which Firestore answers without an index, and the answer is kept so
+   a second look at the same test costs nothing. */
+async function tpAttemptsFor(ids,onCount){
+  const need=(ids||[]).filter(id=>id&&!TP_BY_TEST[id]);
+  let done=0;
+  for(let i=0;i<need.length;i+=5){
+    await Promise.all(need.slice(i,i+5).map(async id=>{
+      const rows=[];
+      try{
+        await tpReadPaged(db.collection("attempts").where("testId","==",id),
+          tpSlimAttempt,x=>{ if(!x.isPractice) rows.push(x); });
+      }catch(e){ console.warn("could not read a test's papers",id,e); }
+      TP_BY_TEST[id]=rows;
+    }));
+    done=Math.min(need.length,i+5);
+    if(onCount) onCount(done,need.length);
   }
-  if(!TP_ATTEMPTS){
-    /* the ranking covers the whole institute, so every centre head sees every centre */
-    const aq=db.collection("attempts").where("isPractice","==",false);
-    const rows=[];
-    await tpReadPaged(aq,tpSlimAttempt,x=>{ rows.push(x); if(onCount) onCount(rows.length); });
-    TP_ATTEMPTS=rows;
+  let all=[];
+  (ids||[]).forEach(id=>{ all=all.concat(TP_BY_TEST[id]||[]); });
+  TP_ATTEMPTS=all;
+  return all;
+}
+/* A student's own record is only needed for an older paper that did not write the name down.
+   Nearly always that is none of them, so nearly always nothing is read at all. */
+async function tpLoadStudents(rows){
+  TP_STUDENTS=TP_STUDENTS||{};
+  const missing=[...new Set((rows||[]).filter(a=>!a.studentName&&a.studentUid)
+    .map(a=>a.studentUid))].filter(u=>!TP_STUDENTS[u]);
+  for(let i=0;i<missing.length;i+=10){
+    await Promise.all(missing.slice(i,i+10).map(async uid=>{
+      try{ const d=await db.collection("users").doc(uid).get();
+        if(d.exists) TP_STUDENTS[uid]=tpSlimStudent(uid,d.data()); }catch(_){}
+    }));
   }
-  if(!TP_STUDENTS){
-    let uq=db.collection("users").where("role","==","student");
-    if(ME.role==="admin") uq=uq.where("centreId","==",ME.centreId);
-    const map={};
-    await tpReadPaged(uq,tpSlimStudent,x=>{ map[x.id]=x; });
-    TP_STUDENTS=map;
+  return TP_STUDENTS;
+}
+/* Everything one of these screens needs, for the tests it is actually showing. */
+async function tpLoadFor(f,testF,onCount){
+  await tpLoadTests();
+  let ids, capped=false;
+  if(testF){ ids=[testF]; }
+  else{
+    const match=tpTestsMatching(f);
+    capped=match.length>TP_MAX_TESTS;
+    ids=match.slice(0,TP_MAX_TESTS).map(t=>t.id);
   }
+  const rows=await tpAttemptsFor(ids,onCount);
+  await tpLoadStudents(rows);
+  return {rows,ids,capped};
 }
 // the centre a paper was actually written at: the one recorded on the attempt, or, for an older
 // attempt that has none, the student's own centre
@@ -8769,21 +8843,21 @@ function tpKeep(a,f){
   if(f.to&&w&&w>f.to) return null;
   return stu;
 }
+/* The list of papers, built from the tests themselves. No results are read to fill it, which
+   is what used to take the minute. */
+function tpTestOption(t){
+  return `<option value="${t.id}">${esc(t.title)}${t.when?" · "+new Date(t.when*1000).toLocaleDateString():""}${t.exam?" · "+esc(t.exam):""}</option>`;
+}
 async function tpFillTests(){
   const box=el("tpTest"); if(!box) return;
   const keep=box.value;
   try{
-    box.innerHTML=`<option value="">Reading the results…</option>`;
-    await tpLoadData(n=>{ if(n%400===0) box.innerHTML=`<option value="">Reading the results… ${n}</option>`; });
-    const f=tpFilters(),seen={};
-    TP_ATTEMPTS.forEach(a=>{ if(!tpKeep(a,f)) return;
-      const w=(a.submittedAt&&a.submittedAt.seconds)||0;
-      if(!seen[a.testId]) seen[a.testId]={title:a.testTitle||"(untitled test)",when:w,n:0};
-      seen[a.testId].n++; if(w>seen[a.testId].when) seen[a.testId].when=w; });
-    const list=Object.keys(seen).map(id=>({id,...seen[id]})).sort((x,y)=>y.when-x.when);
-    box.innerHTML=`<option value="">Every test — each ranked on its own</option>`
-      +list.map(t=>`<option value="${t.id}">${esc(t.title)}${t.when?" · "+new Date(t.when*1000).toLocaleDateString():""} · ${t.n} student${t.n===1?"":"s"}</option>`).join("");
-    if(keep&&seen[keep]) box.value=keep;
+    box.innerHTML=`<option value="">Reading the list of tests…</option>`;
+    await tpLoadTests();
+    const list=tpTestsMatching(tpFilters());
+    box.innerHTML=`<option value="">Every test — the ${Math.min(list.length,TP_MAX_TESTS)} most recent, each ranked on its own</option>`
+      +list.map(tpTestOption).join("");
+    if(keep&&list.some(t=>t.id===keep)) box.value=keep;
   }catch(e){ box.innerHTML=`<option value="">Every test — each ranked on its own</option>`; }
 }
 let R_SUBMAP=null;
@@ -8796,7 +8870,7 @@ async function loadToppers(){
   setMsg("tpMsg","","");
   setBtn("tpBtn",true,"Calculating…"); el("tpPrintBtn").style.display="none"; LAST_TOPPERS=null;
   try{
-    await tpLoadData();
+    const loaded=await tpLoadFor(F,testF,(d,n)=>{ if(n>1) setBtn("tpBtn",true,"Reading test "+d+" of "+n+"…"); });
     // one group per test — nothing is added up across tests
     const groups={};
     TP_ATTEMPTS.forEach(a=>{
@@ -8849,6 +8923,7 @@ async function loadToppers(){
     }
     const range=(val("tpFrom")||val("tpTo"))?`${val("tpFrom")?new Date(val("tpFrom")+"T00:00:00").toLocaleDateString():"start"} → ${val("tpTo")?new Date(val("tpTo")+"T00:00:00").toLocaleDateString():"today"}`:"";
     const meta={cls:clsF?clsLabel(clsF):"Class 11 & 12",range,centre:centreF?centreName(centreF):"All centres"};
+    if(loaded.capped) setMsg("tpMsg","Showing the "+TP_MAX_TESTS+" most recent tests. Pick one test above to see any other.","warn");
     LAST_TOPPERS={meta,list};
     setBtn("tpBtn",false,"Show toppers");
     if(!list.length){ el("tpResults").innerHTML=`<div class="card">${emptyState("No ranked results yet","No class-test attempts match these filters"+(range?" between "+esc(range):"")+".")}</div>`; return; }
@@ -8917,17 +8992,13 @@ async function ivFillTests(){
   const box=el("ivTest"); if(!box) return;
   const keep=box.value;
   try{
-    box.innerHTML=`<option value="">Reading the papers…</option>`;
-    await tpLoadData(n=>{ if(n%400===0) box.innerHTML=`<option value="">Reading the papers… ${n}</option>`; });
-    const f={cls:val("ivClass"),centre:val("ivCentre"),from:null,to:null},seen={};
-    TP_ATTEMPTS.forEach(a=>{ if(!tpKeep(a,f)) return;
-      const w=(a.submittedAt&&a.submittedAt.seconds)||0;
-      if(!seen[a.testId]) seen[a.testId]={title:a.testTitle||"(untitled test)",when:w,n:0};
-      seen[a.testId].n++; if(w>seen[a.testId].when) seen[a.testId].when=w; });
-    const list=Object.keys(seen).map(id=>({id,...seen[id]})).sort((x,y)=>y.when-x.when);
-    box.innerHTML=`<option value="">Every test</option>`
-      +list.map(t=>`<option value="${t.id}">${esc(t.title)}${t.when?" · "+new Date(t.when*1000).toLocaleDateString():""} · ${t.n} student${t.n===1?"":"s"}</option>`).join("");
-    if(keep&&seen[keep]) box.value=keep;
+    box.innerHTML=`<option value="">Reading the list of tests…</option>`;
+    await tpLoadTests();
+    const f={cls:val("ivClass"),centre:val("ivCentre"),from:null,to:null};
+    const list=tpTestsMatching(f);
+    box.innerHTML=`<option value="">Every test — the ${Math.min(list.length,TP_MAX_TESTS)} most recent</option>`
+      +list.map(tpTestOption).join("");
+    if(keep&&list.some(t=>t.id===keep)) box.value=keep;
   }catch(e){ box.innerHTML=`<option value="">Every test</option>`; }
 }
 /* What is against one paper, in plain words, with the weight behind the ordering.
@@ -8968,7 +9039,7 @@ async function loadInvigilation(){
   setMsg("ivMsg","","");
   setBtn("ivBtn",true,"Reading…"); el("ivPrintBtn").style.display="none"; INV_LAST=null;
   try{
-    await tpLoadData();
+    const loaded=await tpLoadFor(f,testF,(d,n)=>{ if(n>1) setBtn("ivBtn",true,"Reading test "+d+" of "+n+"…"); });
     const groups={};
     TP_ATTEMPTS.forEach(a=>{
       if(testF&&a.testId!==testF) return;
@@ -9014,6 +9085,7 @@ async function loadInvigilation(){
     setBtn("ivBtn",false,"Show the report");
     const meta={cls:f.cls?clsLabel(f.cls):"Class 11 & 12",
       centre:f.centre?centreName(f.centre):"All centres",onlyFlagged:!!onlyFlagged};
+    if(loaded.capped) setMsg("ivMsg","Showing the "+TP_MAX_TESTS+" most recent tests. Pick one test above to see any other.","warn");
     INV_LAST={meta,list};
     if(!list.length){
       el("ivResults").innerHTML=`<div class="card">${emptyState(
@@ -9097,11 +9169,14 @@ function printInvigilation(){
     *{box-sizing:border-box} body{font-family:Georgia,'Times New Roman',serif;color:#1a1a1a;margin:0;padding:24px 26px;font-size:12px}
     .head{text-align:center;border-bottom:2px solid #1a1a1a;padding-bottom:8px;margin-bottom:12px}
     .head .inst{font-size:19px;font-weight:bold}
-    h2.sec{font-size:14px;background:#1f3d2f;color:#fff;padding:5px 9px;border-radius:4px;margin:16px 0 4px}
+    h2.sec{font-size:14px;background:#e4ebe4;color:#14301f;padding:5px 9px;border-radius:4px;
+      border-left:5px solid #1f3d2f;margin:16px 0 4px;
+      -webkit-print-color-adjust:exact;print-color-adjust:exact}
     p.sub{margin:0 0 7px;font-size:11px;color:#444}
     table{width:100%;border-collapse:collapse;margin-bottom:10px}
     th,td{border:1px solid #ccc;padding:4px 6px;text-align:left;vertical-align:top}
-    th{background:#f0ede4;font-size:10.5px}
+    th{background:#f0ede4;color:#14301f;font-weight:bold;font-size:10.5px;border-bottom:2px solid #1f3d2f;
+       -webkit-print-color-adjust:exact;print-color-adjust:exact}
     .foot{text-align:center;color:#999;font-size:10px;margin-top:16px;border-top:1px solid #ddd;padding-top:5px}
     @media print{body{padding:0}@page{margin:12mm}}
   </style></head><body>
@@ -9166,9 +9241,11 @@ function printToppers(){
     .head img{height:72px;display:block;margin:0 auto 4px} .head .ttl{font-size:17px;font-weight:bold;margin-top:2px}
     .tname{font-size:15px;font-weight:bold;margin-top:6px} .tmeta{color:#444;font-size:11.5px;margin:2px 0 8px}
     table{width:100%;border-collapse:collapse;margin-bottom:10px} th,td{border:1px solid #ccc;padding:6px 8px;text-align:left;font-size:12px}
-    th{background:#1f3d2f;color:#fff} tbody tr:nth-child(even){background:#f7f5ee} td.rk{text-align:center;font-weight:bold;width:40px}
+    th{background:#e4ebe4;color:#14301f;font-weight:bold;border-bottom:2.5px solid #1f3d2f;
+       -webkit-print-color-adjust:exact;print-color-adjust:exact}
+    tbody tr:nth-child(even){background:#f7f5ee} td.rk{text-align:center;font-weight:bold;width:40px}
     tr.dq td{background:#fbeeea;color:#822f22}
-    th.sub{background:#2c5a49} td.sub{text-align:center;font-weight:bold;background:#f2f6f3}
+    th.sub{background:#d6e3da;color:#14301f} td.sub{text-align:center;font-weight:bold;background:#f2f6f3}
     .foot{text-align:center;color:#999;font-size:10.5px;margin-top:14px;border-top:1px solid #ddd;padding-top:6px}
     @media print{body{padding:0}@page{margin:10mm;size:A4 landscape}}
   </style></head><body>
