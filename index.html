@@ -1155,7 +1155,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: no two papers alike"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: the server marks the paper"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -8687,7 +8687,7 @@ function tpSlimAttempt(id,a){
     studentUid:a.studentUid||"",studentName:a.studentName||"",studentClass:a.studentClass||"",
     centreId:a.centreId||"",atCentre:a.atCentre,startIp:a.startIp||null,
     lockedCount:a.lockedCount||0,overlayCount:a.overlayCount||0,reloads:a.reloads||0,
-    restarts:a.restarts||0,
+    restarts:a.restarts||0,markedBy:a.markedBy||"",
     submittedAt:{seconds:(a.submittedAt&&a.submittedAt.seconds)||0},
     startedAt:{seconds:(a.startedAt&&a.startedAt.seconds)||0},
     timeTakenSec:(typeof a.timeTakenSec==="number")?a.timeTakenSec:null,
@@ -9017,6 +9017,9 @@ function invFlags(a,durMin){
   const res=a.restarts||0;
   if(res){ out.push({w:res===1?"opened again on another device or browser"
     :"opened again on another device or browser "+res+" times",n:res}); weight+=res*5; }
+  /* the fallback firing is not an accusation, but the office should know it happened.
+     A paper from before the server marked anything says nothing at all. */
+  if(a.markedBy==="page") out.push({w:"marked by the phone, not the server",n:0});
   if(a.atCentre===false){ out.push({w:"not written at the centre",n:0}); weight+=2; }
   const t=attemptTimeSec(a);
   if(t!=null&&durMin&&t<durMin*60*INV_FAST){ out.push({w:"finished in "+fmtTaken(t,true)+" of "+durMin+"m",n:0}); weight+=2; }
@@ -9139,6 +9142,7 @@ async function invDetail(aid){
         ["Screen covered",a.overlayCount?`${a.overlayCount} time(s)`:"never"],
         ["Page reloaded",a.reloads?`${a.reloads} time(s)`:"never"],
       ["Opened again elsewhere",a.restarts?`<b style="color:var(--danger)">${a.restarts} time(s)</b> — on another device, in another browser, or after clearing this one`:"never"],
+      ["Marked by",a.markedBy==="server"?"the server":(a.markedBy==="page"?`<b style="color:#8a4b1d">the phone</b>${a.markFallbackReason?" — "+esc(a.markFallbackReason):""}`:"not recorded — an older paper")],
         ["Written from",a.atCentre===false?`<b style="color:var(--danger)">not the centre's own internet</b>${a.startIp?" · "+esc(a.startIp):""}`
           :(a.atCentre===true?"the centre's own internet":"not checked — the centre-only rule was off")],
         ["Started",fmtDate(a.startedAt)],
@@ -9823,6 +9827,8 @@ async function closeSitting(testId){
     submittedAt:firebase.firestore.FieldValue.serverTimestamp()}); }catch(_){}
 }
 function minsLeft(end){ return Math.max(0,Math.round((end-Date.now())/60000)); }
+/* why the server could not mark the last paper, written onto it so the office can see */
+let MARK_FALLBACK=null;
 async function startTest(testId){
   try{
     const doc=await db.collection("tests").doc(testId).get();
@@ -10268,6 +10274,51 @@ async function submitExam(auto,disqualify){
   /* the sign-in may have slipped away during the paper; give it a chance to come back
      before anything is said to the student */
   if(!authUser()) await waitForAuth(25000);
+
+  /* ---------- the marking happens on the server ----------
+     The page sends only the answers. The marks are worked out on Google's servers, against the
+     questions this student was actually given, and the paper is written there — so a score
+     typed into the phone by hand is no longer a score. The answers are sent as the BOOK's own
+     numbering, which is what the page has been storing all along, so the letters this student
+     happened to see make no difference to the marking.
+
+     If the server cannot be reached, the paper is still written the old way rather than lost:
+     a student is never left holding an exam because a server was busy. Those papers are marked
+     "by the page" so the office can see it happened. */
+  if(!EXAM.isPractice&&EXAM.test&&EXAM.test.id){
+    try{
+      const out=await fnCall({action:"markAttempt",testId:EXAM.test.id,answers:answers,
+        telemetry:{auto:!!auto,disqualified:!!disqualify,violations:EXAM.violations||0,
+          lockedCount:(EXAM.locked?EXAM.locked.size:0),lockLog:(EXAM.lockLog||[]).slice(0,60),
+          overlayCount:EXAM.overlayCount||0,reloads:EXAM.reloads||0,
+          atCentre:EXAM.gate?!!EXAM.gate.matched:null,
+          netEnforced:!!(EXAM.gate&&EXAM.gate.enforce),
+          startIp:(EXAM.gate&&EXAM.gate.ip)||null}});
+      if(out&&out.ok){
+        EXAM.live=false; EXAM.sending=false; EXAM.markedBy="server";
+        clearExamState(EXAM.test.id,EXAM.isPractice); detachCheatGuard(); stopCheckpoints();
+        clearInterval(EXAM.timerInt);
+        try{
+          if(disqualify) showMalpracticeResult();
+          else showResult({score:out.score,total:out.total,correct:out.correct,
+            wrong:out.wrong,unattempted:out.unattempted,bySubject:out.bySubject||bySubject});
+        }catch(e){
+          console.error("result screen failed",e);
+          el("examScreen").style.display="none"; document.body.style.overflow="";
+          try{ releaseLandscape(); }catch(_){}
+          setView(`<div class="card" style="max-width:520px;margin:40px auto;text-align:center">
+            <h2 class="serif" style="font-size:22px">Paper handed in ✓</h2>
+            <p class="muted">Your answers have been saved. Your marks will be with your centre.</p>
+            <div class="row center" style="margin-top:16px"><button class="btn" onclick="go('myhome')">Back to my tests</button></div></div>`);
+        }
+        return;
+      }
+    }catch(e){
+      console.warn("the server could not mark this paper, writing it from here instead",e);
+      MARK_FALLBACK=errMsg(e);
+    }
+  }
+
   // every attempt is saved (practice too) so answers can be reviewed later
   try{ await db.collection("attempts").add({testId:EXAM.test.id,testTitle:EXAM.test.title||"",exam:exam||"",isPractice:!!EXAM.isPractice,
       studentUid:W.uid,studentName:W.name||"",studentClass:W.class||"",centreId:W.centreId||"",score,total,correct,wrong,unattempted,
@@ -10278,7 +10329,7 @@ async function submitExam(auto,disqualify){
       netEnforced:!!(EXAM.gate&&EXAM.gate.enforce),
       questionOrder:order,optOrder:(EXAM.optOrder||[]).map(a=>(a||[]).slice()),
       answers,disqualified:!!disqualify,violations:EXAM.violations||0,
-      restarts:EXAM.restarts||0,
+      restarts:EXAM.restarts||0,markedBy:"page",markFallbackReason:MARK_FALLBACK||null,
       startedAt:firebase.firestore.Timestamp.fromMillis(startedMs),
       durationMin:durMin,
       timeTakenSec:Math.max(0,Math.round((Date.now()-startedMs)/1000)),
