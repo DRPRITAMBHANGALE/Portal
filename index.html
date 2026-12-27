@@ -1155,7 +1155,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: Physics, Chemistry, then the rest"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: the sections fill themselves in"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -2837,15 +2837,50 @@ function restoreWordTokens(s,W){
 }
 
 // ---- Subject sections by question number (for mixed PCM/PCB papers) ----
-function sectionRowsHTML(prefix,exam,ranges){
-  const subs=examSubjects(exam), r={}; (ranges||[]).forEach(x=>r[x.subject]=x);
+/* ---------- where one subject ends and the next begins ----------
+   A mixed paper uploaded as one Word file gets ONE subject written on every question in it,
+   because that is all the file says. The question numbers are what really divide it: in a NEET
+   paper 1 to 45 are Physics, 46 to 90 Chemistry, 91 to 180 Biology. Staff were being asked to
+   remember that and type it in, and when they did not, a whole paper came out filed as Physics
+   and read to the students in one long jumble.
+
+   So the boxes come ready filled with the exam's own pattern, worked out from the number of
+   questions actually in the paper. Anyone with a paper built differently types over it. */
+function standardSections(exam,total){
+  const E=EXAMS[exam]; if(!E||!E.full) return [];
+  const subs=examSubjects(exam).filter(sub=>E.full[sub]);
+  const whole=subs.reduce((n,sub)=>n+E.full[sub],0);
+  if(!whole) return [];
+  /* A paper is usually the exam's own length, or one of its streams' — a NEET paper of 180 is
+     the full pattern, one of 90 is half of it. Anything else is left alone rather than guessed. */
+  let use=subs;
+  if(total&&total!==whole){
+    const fit=[];
+    for(let k=1;k<=subs.length;k++){
+      const part=subs.slice(0,k);
+      if(part.reduce((n,sub)=>n+E.full[sub],0)===total) fit.push(part);
+    }
+    if(fit.length===1) use=fit[0]; else if(total<whole) return [];
+  }
+  const out=[]; let at=1;
+  use.forEach(sub=>{ const n=E.full[sub]; out.push({subject:sub,from:at,to:at+n-1}); at+=n; });
+  return out;
+}
+function sectionRowsHTML(prefix,exam,ranges,total){
+  const subs=examSubjects(exam), r={};
+  const use=(ranges&&ranges.length)?ranges:standardSections(exam,total);
+  const prefilled=!(ranges&&ranges.length)&&use.length>0;
+  (use||[]).forEach(x=>r[x.subject]=x);
   return `<div style="border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-top:6px">`
     +subs.map((sub,i)=>`<div class="row" style="gap:8px;align-items:center;margin:4px 0">
       <div style="width:110px;font-weight:600;font-size:14px">${esc(sub)}</div>
       <span class="muted" style="font-size:13px">Q</span><input id="${prefix}F${i}" type="number" min="1" style="width:80px" value="${r[sub]?r[sub].from:""}" placeholder="from"/>
       <span class="muted" style="font-size:13px">to</span><input id="${prefix}T${i}" type="number" min="1" style="width:80px" value="${r[sub]?r[sub].to:""}" placeholder="to"/></div>`).join("")
-    +`<p class="muted" style="font-size:12px;margin:6px 0 0">Example for MHT-CET PCM: Physics 1 to 50, Chemistry 51 to 100, Mathematics 101 to 150. Leave a subject blank if it isn't in the paper. Single-subject paper? Leave all blank and just pick its subject below.</p></div>`;
+    +(prefilled?`<p class="muted" style="font-size:12px;margin:6px 0 0;color:var(--accent-ink)"><b>Filled in with the ${esc(exam)} pattern</b>${total?` for a ${total}-question paper`:""}. If your paper is divided differently, type over it.</p>`:"")
+    +`<p class="muted" style="font-size:12px;margin:6px 0 0">Leave a subject blank if it isn't in the paper. Single-subject paper? Clear all the boxes and just pick its subject below.</p></div>`;
 }
+/* the same, but silent — for asking whether anything has been typed in yet */
+function readSectionRangesQuiet(prefix,exam){ try{ return readSectionRanges(prefix,exam); }catch(_){ return []; } }
 // Returns [{subject,from,to}] or throws a plain-language error.
 function readSectionRanges(prefix,exam){
   const subs=examSubjects(exam), out=[];
@@ -2859,7 +2894,7 @@ function readSectionRanges(prefix,exam){
   return out;
 }
 function subjectForNum(n,ranges,fallback){ const r=(ranges||[]).find(x=>n>=x.from&&n<=x.to); return r?r.subject:fallback; }
-function fillSectionRows(examId,boxId,prefix){ if(el(boxId)) el(boxId).innerHTML=sectionRowsHTML(prefix,val(examId)); }
+function fillSectionRows(examId,boxId,prefix,total){ if(el(boxId)) el(boxId).innerHTML=sectionRowsHTML(prefix,val(examId),null,total); }
 
 /* ---- Assign a test to one, several or all centres, each with its own time window ---- */
 const TS=v=>v?firebase.firestore.Timestamp.fromDate(new Date(v)):null;
@@ -3501,8 +3536,15 @@ async function handleSelfUpload(){
     const suCls=val("suPaperClass")==="12"?"12":"11";
     const suSubj=(examSubjects(val("suExam"))[0])||"Physics";   // corrected by the question-number ranges, if any
     const defaults={exam:val("suExam"),subject:suSubj,cls:suCls,topic:suSubj,difficulty:"Moderate"};
-    const ranges=readSectionRanges("suSec",val("suExam"));
+    let ranges=readSectionRanges("suSec",val("suExam"));
     SELF_UPLOAD_PARSED=parsePaperDoc(raw,defaults,W);
+    /* Nobody typed the sections in. Now that the paper has been read its length is known,
+       so the exam's own pattern can be filled in — and it is shown on the screen, filled
+       in, for whoever is uploading to check or type over. */
+    if(!ranges.length){
+      fillSectionRows("suExam","suSections","suSec",SELF_UPLOAD_PARSED.length);
+      ranges=readSectionRangesQuiet("suSec",val("suExam"));
+    }
     SELF_UPLOAD_PARSED.forEach(q=>{ q.subject=subjectForNum(q.seq||q.num,ranges,q.subject); q.topic=q.subject; fixTimesSigns(q); });
     await splitPictureOptions(SELF_UPLOAD_PARSED);   // choices printed as one picture, cut into four
     if(!SELF_UPLOAD_PARSED.length){ setMsg("suMsg",'No questions found. Check the file has numbered questions (e.g. "1.") with (a)(b)(c)(d) options, and an "Answer Keys" section.',"err"); return; }
@@ -6506,8 +6548,8 @@ async function openReschedule(id){
     <label>Duration (min)</label><input id="rsDur" type="number" value="${t.duration}"/>
     ${centreAssignHTML("rsA",t)}
     ${ME.role!=="student"?`<div style="margin-top:10px"><div style="font-weight:600">Sections — set subject by question number</div>
-      <p class="muted" style="font-size:12.5px;margin:6px 0 0">Use this for a mixed paper where every question got the same subject. Numbers follow the order of the questions in this paper. Leave all empty to change nothing.</p>
-      ${sectionRowsHTML("rsSec",t.exam)}</div>`:""}
+      <p class="muted" style="font-size:12.5px;margin:6px 0 0"><b>Use this when a mixed paper came out all one subject.</b> A paper uploaded as one Word file gets one subject written on every question in it; the numbers below are what divide it back up. They follow the order of the questions in this paper. Saving applies them to the questions themselves, so the paper reads Physics, then Chemistry, then the rest.</p>
+      ${sectionRowsHTML("rsSec",t.exam,null,(t.questionIds||[]).length)}</div>`:""}
     <label>When should students see the answer key &amp; solutions?</label>
     <select id="rsSolMode" onchange="solModeChanged('rsSolMode','rsSolAtRow','rsSolAt','rsEnd')">
       <option value="immediate" ${!t.solutionsAt?"selected":""}>Immediately after each student submits</option>
