@@ -1155,7 +1155,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: the layout goes in as text"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: Physics, Chemistry, then the rest"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -9616,9 +9616,13 @@ async function resumeSavedExam(saved,sit){
     return {id:d.order[i],subject:subj,topic:"",options:["—","—","—","—"],correct:-1,gone:true,
       text:"This question is no longer in the question bank, so it can't be shown. It is not counted against you."};
   });
+  /* the saved order is kept exactly; only the section headings are worked out again */
+  const chapMap=chapterSubjectMap(test.exam,test.class||test.cls);
   const subjectBlocks=[];
-  questions.forEach((q,i)=>{ const last=subjectBlocks[subjectBlocks.length-1];
-    if(last&&last.subject===q.subject) last.count++; else subjectBlocks.push({subject:q.subject,start:i,count:1}); });
+  questions.forEach((q,i)=>{ q.paperSubject=paperSubjectOf(q,test.exam,chapMap);
+    const last=subjectBlocks[subjectBlocks.length-1];
+    if(last&&last.subject===q.paperSubject) last.count++;
+    else subjectBlocks.push({subject:q.paperSubject,start:i,count:1}); });
   EXAM={test,questions,subjectBlocks,who:examWho(d.uid),
     answers:d.answers||{},review:new Set(d.review||[]),locked:new Set(d.locked||[]),
     lockLog:d.lockLog||[],cur:Math.min(Math.max(0,d.cur||0),questions.length-1),
@@ -9927,10 +9931,14 @@ async function launchExam(test,isPractice,gate,codeSeq,sit){
   if(sit&&(sit.order||[]).length){
     const back=(await getQuestionDocsInOrder(sit.order)).filter(Boolean);
     if(back.length){
+      /* the order was fixed when the paper was first opened, so it is kept exactly — only the
+         section headings are worked out again */
+      const chapMap=chapterSubjectMap(test.exam,test.class||test.cls);
       const blocks=[];
-      back.forEach((q,i)=>{ const last=blocks[blocks.length-1];
-        if(last&&last.subject===(q.subject||"")) last.count++;
-        else blocks.push({subject:q.subject||"",start:i,count:1}); });
+      back.forEach((q,i)=>{ q.paperSubject=paperSubjectOf(q,test.exam,chapMap);
+        const last=blocks[blocks.length-1];
+        if(last&&last.subject===q.paperSubject) last.count++;
+        else blocks.push({subject:q.paperSubject,start:i,count:1}); });
       startExamWith(test,back,blocks,isPractice,gate,codeSeq,sit);
       return;
     }
@@ -9939,16 +9947,10 @@ async function launchExam(test,isPractice,gate,codeSeq,sit){
   let questions=await getQuestionDocs(ids);
   if(!questions.length){ alert("The questions for this paper can't be opened — they may have been removed from the question bank. Please tell your centre."); return; }
   if(questions.length<ids.length) console.warn(`${ids.length-questions.length} question(s) of this paper are no longer in the bank`);
-  // Group by subject so each subject sits together as its own section (like the real exam paper),
-  // while still randomising the ORDER within each subject per attempt — no two students see the same order.
-  const bySubject={}; questions.forEach(q=>{ (bySubject[q.subject]=bySubject[q.subject]||[]).push(q); });
-  let grouped=[],subjectBlocks=[];
-  const SUBJ_ORDER=["Physics","Chemistry","Mathematics","Biology","Botany","Zoology"];
-  Object.keys(bySubject).sort((a,b)=>{const ia=SUBJ_ORDER.indexOf(a),ib=SUBJ_ORDER.indexOf(b);return (ia<0?99:ia)-(ib<0?99:ib);}).forEach(s=>{
-    const shuffled=shuffleQuestions(bySubject[s]);
-    subjectBlocks.push({subject:s,start:grouped.length,count:shuffled.length});
-    grouped=grouped.concat(shuffled);
-  });
+  // Each subject sits together as its own section, in the exam's own order, like the real
+  // paper — with the order inside a section shuffled for this student.
+  const laid=layOutPaper(questions,test.exam,test.class||test.cls);
+  const grouped=laid.questions, subjectBlocks=laid.subjectBlocks;
   /* the start goes on the server before a single question is shown, with the order the
      questions were put in AND the order this student's choices were laid out in */
   if(!isPractice&&test&&test.id&&!sit){
@@ -10133,6 +10135,88 @@ function renderSubjectTabs(){
   }).join("");
 }
 function switchSubjectTab(idx){ const b=EXAM.subjectBlocks[idx]; if(!b) return; EXAM.cur=b.start; renderQ(); }
+/* ---------- which section of the paper a question belongs in ----------
+   A paper has to read Physics, then Chemistry, then Biology (or Maths), whatever the subject
+   written on each question happens to say. The tags are typed in by people in a hurry: a
+   Chemistry question comes in filed under Physics, Botany and Zoology arrive instead of
+   Biology, "Maths" arrives instead of "Mathematics", and sometimes the box is left empty
+   altogether. None of that should decide how the paper reads.
+
+   So the section is worked out: the tag if it is one of this exam's own subjects; otherwise the
+   chapter, looked up in the syllabus, which is what really says whether "Mole Concept" is
+   Chemistry; and failing both, the question goes in a section of its own at the end rather than
+   being scattered through the others.
+
+   This decides the ORDER and the HEADINGS only. The marks are still taken from the question's
+   own subject exactly as before, so nothing about anybody's score changes. */
+const SUBJ_ALIASES={
+  phy:"Physics",physics:"Physics",
+  chem:"Chemistry",chemistry:"Chemistry",
+  math:"Mathematics",maths:"Mathematics",mathematics:"Mathematics",
+  bio:"Biology",biology:"Biology",botany:"Biology",zoology:"Biology",
+  "life science":"Biology","life sciences":"Biology"
+};
+function normSubject(x){
+  const t=String(x==null?"":x).trim().toLowerCase().replace(/[._]+/g," ").replace(/\s+/g," ");
+  if(!t) return "";
+  if(SUBJ_ALIASES[t]) return SUBJ_ALIASES[t];
+  const hit=Object.keys(SUBJ_ALIASES).find(k=>t===k||t.startsWith(k));
+  return hit?SUBJ_ALIASES[hit]:"";
+}
+/* chapter -> subject, for this exam and class, from the syllabus the office keeps */
+function chapterSubjectMap(exam,cls){
+  const map={};
+  const classes=cls==="both"?["11","12"]:[String(cls||"")];
+  const subs=(examSubjects(exam)||[]).concat(["Botany","Zoology"]);
+  subs.forEach(sub=>{
+    classes.forEach(c=>{
+      (topicsFor(exam,c,sub)||[]).forEach(ch=>{
+        const k=chapterKey(ch); if(!k) return;
+        const to=normSubject(sub)||sub;
+        if(!map[k]) map[k]=to;                       // the first subject to claim it keeps it
+      });
+    });
+  });
+  return map;
+}
+/* The section this question goes in. */
+function paperSubjectOf(q,exam,chapMap){
+  const want=new Set((examSubjects(exam)||[]).map(x=>normSubject(x)||x));
+  const tag=normSubject(q&&q.subject);
+  if(tag&&want.has(tag)) return tag;
+  const ch=chapterKey((q&&q.topic)||"");
+  if(ch&&chapMap&&chapMap[ch]&&want.has(chapMap[ch])) return chapMap[ch];
+  if(tag) return tag;                                 // a real subject, just not this exam's
+  return "Other";
+}
+/* The order the sections run in: the exam's own, then anything that did not fit, last. */
+function paperSectionOrder(exam,present){
+  const canon=(examSubjects(exam)||[]).map(x=>normSubject(x)||x);
+  const out=[];
+  canon.forEach(sub=>{ if(present.indexOf(sub)>=0&&out.indexOf(sub)<0) out.push(sub); });
+  present.slice().sort().forEach(sub=>{ if(out.indexOf(sub)<0&&sub!=="Other") out.push(sub); });
+  if(present.indexOf("Other")>=0) out.push("Other");
+  return out;
+}
+/* Lays a set of questions out as a paper: grouped into sections in the exam's own order, with
+   the order inside each section shuffled for this student. */
+function layOutPaper(questions,exam,cls){
+  const chapMap=chapterSubjectMap(exam,cls);
+  const bySubject={};
+  (questions||[]).forEach(q=>{
+    const sub=paperSubjectOf(q,exam,chapMap);
+    q.paperSubject=sub;
+    (bySubject[sub]=bySubject[sub]||[]).push(q);
+  });
+  const order=paperSectionOrder(exam,Object.keys(bySubject));
+  let grouped=[]; const subjectBlocks=[];
+  order.forEach(sub=>{
+    const shuffled=shuffleQuestions(bySubject[sub]);
+    subjectBlocks.push({subject:sub,start:grouped.length,count:shuffled.length});
+    grouped=grouped.concat(shuffled);
+  });
+  return {questions:grouped,subjectBlocks};
+}
 /* ---------- a different paper for every student ----------
    Two students sitting side by side get the questions in a different order and the four choices
    in a different order, so "what did you put for 14?" means nothing, and a photographed screen
@@ -10217,7 +10301,7 @@ function renderQ(){
   const lock=isLocked(i);
   const block=EXAM.subjectBlocks[currentBlockIdx()];
   const localNum=block?(i-block.start+1):(i+1), localTotal=block?block.count:EXAM.questions.length;
-  el("qCard").innerHTML=`<div class="q-meta">Question ${localNum} of ${localTotal} · ${q.subject} · ${m} mark${m>1?"s":""}${examNeg(EXAM.test.exam)?` · −${examNeg(EXAM.test.exam)} if wrong`:""}</div>
+  el("qCard").innerHTML=`<div class="q-meta">Question ${localNum} of ${localTotal} · ${esc(q.paperSubject||q.subject||"")} · ${m} mark${m>1?"s":""}${examNeg(EXAM.test.exam)?` · −${examNeg(EXAM.test.exam)} if wrong`:""}</div>
     <p class="q-text">${qLabel(q)}</p>
     ${lock?`<div class="note" style="border-color:var(--danger);background:var(--danger-soft);margin-bottom:12px">🔒 <b>This question is locked.</b> You left the test while it was open, so the answer stays as it was. Carry on with the other questions.</div>`:""}
     <div id="opts">${isNumericQ(q)
