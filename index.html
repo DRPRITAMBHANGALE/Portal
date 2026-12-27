@@ -1122,7 +1122,9 @@ const STAFF_NAV=[
   {id:"syllabus",label:"Syllabus / chapters",ic:"≣"},
   {id:"students",label:"Students",ic:"☺"},{id:"searchstudent",label:"Search Student",ic:"🔍"},
   {id:"results",label:"Results & report cards",ic:"⤓"},
-  {id:"toppers",label:"Toppers",ic:"🏆"},{id:"absentees",label:"Absentees",ic:"📣"},
+  {id:"toppers",label:"Toppers",ic:"🏆"},
+  {id:"invigilation",label:"Invigilation report",ic:"🛡"},
+  {id:"absentees",label:"Absentees",ic:"📣"},
   {id:"sendmarks",label:"Send marks",ic:"✉"},
   {id:"centreupdates",label:"Centre updates",ic:"🕘"}
 ];
@@ -1130,6 +1132,7 @@ const ADMIN_NAV=[
   {id:"dashboard",label:"Dashboard",ic:"▣"},{id:"tests",label:"Tests",ic:"✎"},{id:"review",label:"Review queue",ic:"⚑"},
   {id:"students",label:"Students",ic:"☺"},{id:"searchstudent",label:"Search Student",ic:"🔍"},
   {id:"results",label:"Results & report cards",ic:"⤓"},{id:"toppers",label:"Toppers",ic:"🏆"},
+  {id:"invigilation",label:"Invigilation report",ic:"🛡"},
   {id:"absentees",label:"Absentees",ic:"📣"},{id:"sendmarks",label:"Send marks",ic:"✉"}
 ];
 /* "Send marks" is off for centre logins unless the head office switches it on for that centre. */
@@ -1152,7 +1155,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: switched off until you say so"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: what happened while they wrote"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -1161,7 +1164,7 @@ function go(page){
   document.querySelectorAll("nav.side a").forEach(a=>a.classList.remove("active"));
   el("nav-"+page)?.classList.add("active");
   ({dashboard:pageDashboard,tests:pageTests,drafts:pageDrafts,papers:pagePapers,questions:pageQuestions,qdb:()=>pageQuestionDatabase("file"),testqdb:()=>pageQuestionDatabase("test"),aiqdb:()=>pageQuestionDatabase("ai"),review:pageReview,oldtestpaper:pageOldTestPaper,proofread:pageProofread,answeraudit:pageAnswerAudit,dupfinder:pageDupFinder,students:pageStudents,
-    searchstudent:pageSearchStudent,results:pageResults,toppers:pageToppers,absentees:pageAbsentees,sendmarks:pageSendMarks,centreupdates:pageCentreUpdates,syllabus:pageSyllabus,myhome:pageStudentHome,practice:pagePractice,pasttests:pagePastTests,history:pageHistory})[page]();
+    searchstudent:pageSearchStudent,results:pageResults,toppers:pageToppers,invigilation:pageInvigilation,absentees:pageAbsentees,sendmarks:pageSendMarks,centreupdates:pageCentreUpdates,syllabus:pageSyllabus,myhome:pageStudentHome,practice:pagePractice,pasttests:pagePastTests,history:pageHistory})[page]();
 }
 
 /* ============================================================
@@ -8678,7 +8681,8 @@ function tpSlimAttempt(id,a){
   const by=(a.bySubject&&Object.keys(a.bySubject).length)?a.bySubject:null;
   const o={id:id,testId:a.testId||"",testTitle:a.testTitle||"",exam:a.exam||"",
     studentUid:a.studentUid||"",studentName:a.studentName||"",studentClass:a.studentClass||"",
-    centreId:a.centreId||"",atCentre:a.atCentre,
+    centreId:a.centreId||"",atCentre:a.atCentre,startIp:a.startIp||null,
+    lockedCount:a.lockedCount||0,overlayCount:a.overlayCount||0,reloads:a.reloads||0,
     submittedAt:{seconds:(a.submittedAt&&a.submittedAt.seconds)||0},
     startedAt:{seconds:(a.startedAt&&a.startedAt.seconds)||0},
     timeTakenSec:(typeof a.timeTakenSec==="number")?a.timeTakenSec:null,
@@ -8874,6 +8878,212 @@ async function loadToppers(){
       </div>`;}).join("")
       +`<p class="muted" style="font-size:12px">Phy / Chem / Maths / Bio / Bot / Zoo are the marks scored in each subject of that paper. Accuracy = correct ÷ attempted. Percentile = % of the students who took that same test scoring the same or lower. Scores from different tests are never added up.</p>`;
   }catch(e){ el("tpResults").innerHTML=errBox(e); setBtn("tpBtn",false,"Show toppers"); }
+}
+/* ============================================================
+   INVIGILATION REPORT
+   Every paper already records what happened while it was being written: how many warnings the
+   student collected, which questions were locked and why, how often something covered the
+   screen, how often the page was reloaded, whether it was written at the centre, and how long
+   it took. None of it was ever shown. This is that record, one row per student, worst first.
+   Nothing new is measured here — it only reads what the papers already hold.
+   ============================================================ */
+const INV_FAST=0.35;          // finished in under this share of the time allowed
+let INV_LAST=null;
+function pageInvigilation(){
+  setView(`<h1 class="page-title">Invigilation report</h1>
+    <p class="page-sub">What happened while each paper was being written. Warnings, locked questions, a covered screen, reloads, and where it was written from — all recorded at the time, worst first.</p>
+    <div class="card" style="max-width:680px">
+      <div class="grid cols-2">
+        <div><label>Class</label><select id="ivClass" onchange="ivFillTests()"><option value="">Both 11 &amp; 12</option><option value="11">Class 11</option><option value="12">Class 12</option></select></div>
+        <div><label>Centre</label><select id="ivCentre" onchange="ivFillTests()"><option value="">All centres</option>${CENTRES.map(c=>`<option value="${c.id}">${c.name}</option>`).join("")}</select></div>
+      </div>
+      <label>Test</label>
+      <select id="ivTest"><option value="">Loading tests…</option></select>
+      <label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" id="ivOnlyFlagged" style="width:auto" checked/> Show only the papers with something against them</label>
+      <div class="msg" id="ivMsg"></div>
+      <div class="row" style="gap:10px;margin-top:6px">
+        <button class="btn" id="ivBtn" onclick="loadInvigilation()">Show the report</button>
+        <button class="btn gold" id="ivPrintBtn" onclick="printInvigilation()" style="display:none">\u{1F5B6} Print / Save as PDF</button>
+      </div>
+    </div>
+    <div id="ivResults" style="margin-top:18px"></div>`);
+  { const c=el("ivCentre"); if(c&&ME.role!=="master") c.value=ME.centreId||""; }
+  ivFillTests();
+}
+async function ivFillTests(){
+  const box=el("ivTest"); if(!box) return;
+  const keep=box.value;
+  try{
+    box.innerHTML=`<option value="">Reading the papers…</option>`;
+    await tpLoadData(n=>{ if(n%400===0) box.innerHTML=`<option value="">Reading the papers… ${n}</option>`; });
+    const f={cls:val("ivClass"),centre:val("ivCentre"),from:null,to:null},seen={};
+    TP_ATTEMPTS.forEach(a=>{ if(!tpKeep(a,f)) return;
+      const w=(a.submittedAt&&a.submittedAt.seconds)||0;
+      if(!seen[a.testId]) seen[a.testId]={title:a.testTitle||"(untitled test)",when:w,n:0};
+      seen[a.testId].n++; if(w>seen[a.testId].when) seen[a.testId].when=w; });
+    const list=Object.keys(seen).map(id=>({id,...seen[id]})).sort((x,y)=>y.when-x.when);
+    box.innerHTML=`<option value="">Every test</option>`
+      +list.map(t=>`<option value="${t.id}">${esc(t.title)}${t.when?" · "+new Date(t.when*1000).toLocaleDateString():""} · ${t.n} student${t.n===1?"":"s"}</option>`).join("");
+    if(keep&&seen[keep]) box.value=keep;
+  }catch(e){ box.innerHTML=`<option value="">Every test</option>`; }
+}
+/* What is against one paper, in plain words, with the weight behind the ordering.
+   A reload on its own is nothing much; four warnings is the end of the paper. */
+function invFlags(a,durMin){
+  const out=[]; let weight=0;
+  const v=a.violations||0;
+  if(a.disqualified){ out.push({w:"Auto-submitted as malpractice",n:0}); weight+=100; }
+  if(v){ out.push({w:v===1?"1 warning":v+" warnings",n:v}); weight+=v*3; }
+  const locked=a.lockedCount||0;
+  if(locked){ out.push({w:locked===1?"1 question locked":locked+" questions locked",n:locked}); weight+=locked; }
+  const cov=a.overlayCount||0;
+  if(cov){ out.push({w:cov===1?"screen covered once":"screen covered "+cov+" times",n:cov}); weight+=cov*3; }
+  const rel=a.reloads||0;
+  if(rel){ out.push({w:rel===1?"reloaded once":"reloaded "+rel+" times",n:rel}); weight+=rel; }
+  if(a.atCentre===false){ out.push({w:"not written at the centre",n:0}); weight+=2; }
+  const t=attemptTimeSec(a);
+  if(t!=null&&durMin&&t<durMin*60*INV_FAST){ out.push({w:"finished in "+fmtTaken(t,true)+" of "+durMin+"m",n:0}); weight+=2; }
+  return {flags:out,weight};
+}
+function invLevel(a,weight){
+  if(a.disqualified) return {k:"out",label:"Disqualified",bg:"#f3e2de",fg:"#822f22"};
+  if(weight>=7)      return {k:"serious",label:"Look at this",bg:"#f7e9df",fg:"#8a4b1d"};
+  if(weight>=1)      return {k:"watch",label:"Worth a look",bg:"#f3efdf",fg:"#6b5a1d"};
+  return {k:"clear",label:"Nothing noted",bg:"#eef3ee",fg:"#15643a"};
+}
+function invWhere(a){
+  if(a.atCentre===false) return `<b style="color:var(--danger)">🏠 Not at the centre</b>`;
+  if(a.atCentre===true) return `<span class="muted">At the centre</span>`;
+  return `<span class="muted">Not checked</span>`;
+}
+async function loadInvigilation(){
+  const testF=val("ivTest"), onlyFlagged=el("ivOnlyFlagged")&&el("ivOnlyFlagged").checked;
+  const f={cls:val("ivClass"),centre:val("ivCentre"),from:null,to:null};
+  setMsg("ivMsg","","");
+  setBtn("ivBtn",true,"Reading…"); el("ivPrintBtn").style.display="none"; INV_LAST=null;
+  try{
+    await tpLoadData();
+    const groups={};
+    TP_ATTEMPTS.forEach(a=>{
+      if(testF&&a.testId!==testF) return;
+      const stu=tpKeep(a,f); if(!stu) return;
+      const g=groups[a.testId]||(groups[a.testId]={id:a.testId,title:a.testTitle||"(untitled test)",
+        exam:a.exam||"—",when:0,durMin:a.durationMin||null,rows:[],sat:0,clean:0,dq:0});
+      const w=(a.submittedAt&&a.submittedAt.seconds)||0; if(w>g.when) g.when=w;
+      if(!g.durMin&&a.durationMin) g.durMin=a.durationMin;
+      g.sat++;
+      const {flags,weight}=invFlags(a,a.durationMin||g.durMin);
+      if(a.disqualified) g.dq++; else if(!weight) g.clean++;
+      g.rows.push({aid:a.id,name:stu.name,centre:tpCentreOf(a,stu),cls:stu.class,
+        violations:a.violations||0,locked:a.lockedCount||0,covered:a.overlayCount||0,
+        reloads:a.reloads||0,atCentre:a.atCentre,startIp:a.startIp||null,
+        timeSec:attemptTimeSec(a),durMin:a.durationMin||g.durMin,
+        score:a.score||0,total:a.total||0,dq:!!a.disqualified,flags,weight});
+    });
+    let list=Object.keys(groups).map(k=>groups[k]).sort((x,y)=>y.when-x.when);
+    list.forEach(g=>{
+      g.flagged=g.rows.filter(r=>r.weight>0).length;
+      g.rows.sort((a,b)=>b.weight-a.weight||(a.name||"").localeCompare(b.name||""));
+      g.shown=onlyFlagged?g.rows.filter(r=>r.weight>0):g.rows;
+    });
+    if(onlyFlagged) list=list.filter(g=>g.shown.length);
+    setBtn("ivBtn",false,"Show the report");
+    const meta={cls:f.cls?clsLabel(f.cls):"Class 11 & 12",
+      centre:f.centre?centreName(f.centre):"All centres",onlyFlagged:!!onlyFlagged};
+    INV_LAST={meta,list};
+    if(!list.length){
+      el("ivResults").innerHTML=`<div class="card">${emptyState(
+        onlyFlagged?"Nothing against any paper":"No papers yet",
+        onlyFlagged?"Every paper that matches these filters was written with nothing noted against it. Untick the box above to see them all."
+                   :"No class-test papers match these filters.")}</div>`;
+      return;
+    }
+    el("ivPrintBtn").style.display="inline-flex";
+    el("ivResults").innerHTML=list.map(g=>`<div class="card" style="margin-bottom:16px">
+      <h3 class="serif" style="margin:0 0 2px;font-size:19px">${esc(g.title)}</h3>
+      <p class="muted" style="margin:0 0 10px;font-size:12.5px">${examTag(g.exam)} · ${g.sat} sat it · <b style="color:#15643a">${g.clean} with nothing noted</b> · <b style="color:#8a4b1d">${g.flagged} with something against them</b>${g.dq?` · <b style="color:var(--danger)">${g.dq} auto-submitted as malpractice</b>`:""}${g.durMin?` · ${g.durMin} min paper`:""}${g.when?" · "+new Date(g.when*1000).toLocaleDateString():""}</p>
+      ${tableHTML(["","Student","Centre","Class","Warnings","Locked","Covered","Reloads","Where","Time","Score","What happened"],
+        g.shown.map(r=>{ const lv=invLevel(r,r.weight);
+          return [`<span class="tag" style="background:${lv.bg};color:${lv.fg};white-space:nowrap">${esc(lv.label)}</span>`,
+            `<b>${esc(r.name)}</b>`,centreName(r.centre),clsLabel(r.cls)||"—",
+            r.violations?`<b style="color:var(--danger)">${r.violations} of 3</b>`:`<span class="muted">—</span>`,
+            r.locked?`<b>${LOCK_ICON}${r.locked}</b>`:`<span class="muted">—</span>`,
+            r.covered?`<b style="color:var(--danger)">${r.covered}</b>`:`<span class="muted">—</span>`,
+            r.reloads?`${r.reloads}`:`<span class="muted">—</span>`,
+            invWhere(r),
+            `<span style="white-space:nowrap">${fmtTakenOf(r.timeSec,r.durMin,true)}</span>`,
+            r.dq?`<span class="muted">—</span>`:`${r.score}/${r.total}`,
+            r.flags.length?`<span style="font-size:12px">${esc(r.flags.map(x=>x.w).join(" · "))}</span> <button class="btn ghost sm" style="width:auto" onclick="invDetail('${r.aid}')">Details</button>`
+                          :`<span class="muted">—</span>`];}),"dense")}
+      </div>`).join("")
+      +`<p class="muted" style="font-size:12px"><b>Warnings</b> are the three given for leaving the test, a keyboard screenshot or printing — a fourth auto-submits the paper. <b>Locked</b> questions were open when the student left the test or something covered it; the answer stays as it stood. <b>Covered</b> counts an assistant or search panel drawn over the paper. <b>Where</b> is only known for papers sat under the "tests only at the centre" rule.</p>`;
+  }catch(e){ el("ivResults").innerHTML=errBox(e); setBtn("ivBtn",false,"Show the report"); }
+}
+const LOCK_ICON="🔒 ";
+/* The whole story of one paper: every question that was locked, why, and when. */
+async function invDetail(aid){
+  modal(`<h2 style="font-size:19px">Reading the paper…</h2>`);
+  try{
+    const d=await db.collection("attempts").doc(aid).get();
+    const a=d.exists?d.data():null;
+    if(!a) return modal(`<h2>That paper is no longer in the database.</h2>
+      <div class="row end" style="margin-top:16px"><button class="btn" onclick="closeModal()">Close</button></div>`);
+    const log=(a.lockLog||[]).slice().sort((x,y)=>(x.at||0)-(y.at||0));
+    const why={left:"left the test",
+      "the screen was covered":"something covered the screen",
+      "something on top of the test":"something sat on top of the test"};
+    modal(`<button class="x" onclick="closeModal()">×</button>
+      <h2 style="font-size:19px">${esc(a.studentName||"Student")} — what happened</h2>
+      <p class="muted" style="margin-top:-4px">${esc(a.testTitle||"")}${a.centreId?" · "+esc(centreName(a.centreId)):""}</p>
+      ${tableHTML(["","" ],[
+        ["Warnings collected",a.violations?`<b style="color:var(--danger)">${a.violations} of 3</b>${a.disqualified?" — the paper was auto-submitted as malpractice":""}`:"none"],
+        ["Questions locked",String(a.lockedCount||0)],
+        ["Screen covered",a.overlayCount?`${a.overlayCount} time(s)`:"never"],
+        ["Page reloaded",a.reloads?`${a.reloads} time(s)`:"never"],
+        ["Written from",a.atCentre===false?`<b style="color:var(--danger)">not the centre's own internet</b>${a.startIp?" · "+esc(a.startIp):""}`
+          :(a.atCentre===true?"the centre's own internet":"not checked — the centre-only rule was off")],
+        ["Started",fmtDate(a.startedAt)],
+        ["Handed in",fmtDate(a.submittedAt)],
+        ["Time taken",fmtTakenOf(attemptTimeSec(a),a.durationMin||null,false)]
+      ])}
+      <h3 style="margin:16px 0 6px;font-size:15px">Locked questions</h3>
+      ${log.length?tableHTML(["Question","Why","When"],log.map(x=>[
+          "Q"+(x.q||"?"),esc(why[x.why]||x.why||"—"),x.at?new Date(x.at).toLocaleTimeString():"—"]))
+        :`<p class="muted">No question was locked during this paper.</p>`}
+      <div class="row end" style="margin-top:16px"><button class="btn" onclick="closeModal()">Close</button></div>`,true);
+  }catch(e){ modal(`<h2>Couldn't read that paper</h2><p class="muted">${esc(errMsg(e))}</p>
+    <div class="row end" style="margin-top:16px"><button class="btn" onclick="closeModal()">Close</button></div>`); }
+}
+function printInvigilation(){
+  if(!INV_LAST||!INV_LAST.list||!INV_LAST.list.length) return;
+  const {meta,list}=INV_LAST;
+  const body=list.map(g=>`<h2 class="sec">${esc(g.title)}</h2>
+    <p class="sub">${g.sat} sat it · ${g.clean} with nothing noted · ${g.flagged} with something against them${g.dq?` · ${g.dq} auto-submitted as malpractice`:""}${g.durMin?` · ${g.durMin} min paper`:""}</p>
+    <table><thead><tr>${["Student","Centre","Class","Warnings","Locked","Covered","Reloads","Where","Time","Score","What happened"].map(h=>`<th>${h}</th>`).join("")}</tr></thead>
+    <tbody>${g.shown.map(r=>`<tr>${[esc(r.name),esc(centreName(r.centre)),esc(clsLabel(r.cls)||"—"),
+      r.violations?r.violations+" of 3":"—",r.locked||"—",r.covered||"—",r.reloads||"—",
+      r.atCentre===false?"NOT at the centre":(r.atCentre===true?"at the centre":"not checked"),
+      fmtTakenOf(r.timeSec,r.durMin,false),r.dq?"—":`${r.score}/${r.total}`,
+      esc(r.flags.map(x=>x.w).join("; "))||"—"].map(c=>`<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table>`).join("");
+  openPaperWindow(`<!doctype html><html><head><meta charset="utf-8"><title>${esc("Invigilation report")}</title>
+  <style>
+    *{box-sizing:border-box} body{font-family:Georgia,'Times New Roman',serif;color:#1a1a1a;margin:0;padding:24px 26px;font-size:12px}
+    .head{text-align:center;border-bottom:2px solid #1a1a1a;padding-bottom:8px;margin-bottom:12px}
+    .head .inst{font-size:19px;font-weight:bold}
+    h2.sec{font-size:14px;background:#1f3d2f;color:#fff;padding:5px 9px;border-radius:4px;margin:16px 0 4px}
+    p.sub{margin:0 0 7px;font-size:11px;color:#444}
+    table{width:100%;border-collapse:collapse;margin-bottom:10px}
+    th,td{border:1px solid #ccc;padding:4px 6px;text-align:left;vertical-align:top}
+    th{background:#f0ede4;font-size:10.5px}
+    .foot{text-align:center;color:#999;font-size:10px;margin-top:16px;border-top:1px solid #ddd;padding-top:5px}
+    @media print{body{padding:0}@page{margin:12mm}}
+  </style></head><body>
+  <div class="head"><div class="inst">Sonam Tuitions</div>
+    <div>Invigilation report — ${esc(meta.centre)} · ${esc(meta.cls)}${meta.onlyFlagged?" · only the papers with something against them":""}</div></div>
+  ${body}
+  <div class="foot">Recorded by the portal while each paper was being written · printed ${new Date().toLocaleString()}</div>
+  <script>window.onload=function(){setTimeout(function(){window.print();},400);};<\/script>
+  </body></html>`);
 }
 function medal(rank){ return rank===1?"🥇 1":rank===2?"🥈 2":rank===3?"🥉 3":String(rank); }
 // The name the browser offers when the sheet is saved as a PDF.
