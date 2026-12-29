@@ -1155,7 +1155,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: fast toppers, and the paper in order"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: every test shows to every student"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -7186,9 +7186,9 @@ async function loadAbsentees(){
     if(ME.role==="admin") centres=centres.filter(c=>c===ME.centreId);
     else if(val("abCentre")) centres=centres.filter(c=>c===val("abCentre"));
     // everyone this paper was set for
+    /* the paper was set for every student of that class in those centres, whatever their course */
     const students=(await allStudentDocs()).filter(s=>
-      centres.includes(s.centreId) && testClassMatches(t,s.class)
-      && (!exam || !s.stream || examsForStream(s.stream).includes(exam)));
+      centres.includes(s.centreId) && testClassMatches(t,s.class));
     // everyone who actually sat it
     let aq=db.collection("attempts").where("testId","==",id);
     if(ME.role==="admin") aq=aq.where("centreId","==",ME.centreId);
@@ -8130,7 +8130,9 @@ function openAddStudent(){
       <button class="btn" id="sBtn" onclick="addStudent()">Create login</button></div>`);
   sStreamNote();
 }
-function sStreamNote(){ const st=val("sStream"); el("sNote").textContent="Can attempt: "+examsForStream(st).join(", "); }
+function sStreamNote(){ const st=val("sStream");
+  el("sNote").textContent="Practice papers: "+examsForStream(st).join(", ")
+    +" · Scheduled tests: all of them, whatever the course"; }
 async function addStudent(){
   const name=val("sName").trim(),loginId=val("sLogin").trim().toLowerCase(),pass=val("sPass");
   const centreId=ME.role==="master"?val("sCentre"):ME.centreId;
@@ -9288,9 +9290,10 @@ async function pageStudentHome(){
       db.collection("attempts").where("studentUid","==",ME.uid).get(),
       db.collection("practiceTests").where("ownerUid","==",ME.uid).get()]);
     const multi=(await db.collection("tests").where("centres","array-contains",ME.centreId).get()).docs.filter(d=>!d.data().isPractice&&!d.data().draft);
-    const myExams=examsForStream(ME.stream||"PCM");
+    /* Every scheduled test is shown to every student, whatever their course. A PCB student
+       sees the JEE papers and a PCM student sees the NEET papers - only the class still decides. */
     const seenT=new Set();
-    const docs=[...own.docs,...all.docs,...multi].filter(d=>!seenT.has(d.id)&&seenT.add(d.id)).filter(d=>testClassMatches(d.data(),ME.class)&&myExams.includes(d.data().exam));
+    const docs=[...own.docs,...all.docs,...multi].filter(d=>!seenT.has(d.id)&&seenT.add(d.id)).filter(d=>testClassMatches(d.data(),ME.class));
     const done=new Set(att.docs.map(d=>d.data().testId));
     // the dashboard shows only what the student can still do — finished and closed tests move to Test history
     const liveDocs=docs.filter(d=>!done.has(d.id)&&testStatus(effWindow(d.data(),ME.centreId))!=="closed");
@@ -9475,10 +9478,11 @@ async function pagePastTests(){
       db.collection("attempts").where("studentUid","==",ME.uid).get(),
       db.collection("practiceTests").where("ownerUid","==",ME.uid).get()]);
     const multi=(await db.collection("tests").where("centres","array-contains",ME.centreId).get()).docs.filter(d=>!d.data().isPractice&&!d.data().draft);
-    const myExams=examsForStream(ME.stream||"PCM");
+    /* Every scheduled test is shown to every student, whatever their course. A PCB student
+       sees the JEE papers and a PCM student sees the NEET papers - only the class still decides. */
     const seenT=new Set();
     const tests=[...own.docs,...all.docs,...multi].filter(d=>!seenT.has(d.id)&&seenT.add(d.id))
-      .filter(d=>testClassMatches(d.data(),ME.class)&&myExams.includes(d.data().exam));
+      .filter(d=>testClassMatches(d.data(),ME.class));
     const byTest={}; att.docs.forEach(d=>{ const a=d.data(); byTest[a.testId]={id:d.id,...a}; });
     const rows=[...tests,...prac.docs.filter(d=>byTest[d.id])]
       .map(d=>({id:d.id,t:effWindow(d.data(),ME.centreId),a:byTest[d.id]||null}))
