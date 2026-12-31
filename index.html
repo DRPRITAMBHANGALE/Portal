@@ -1155,7 +1155,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: every test shows to every student"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: practice, per centre or per student"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -7963,6 +7963,7 @@ async function togglePracticeAccess(centreId,currentlyOn){
   try{
     await db.collection("settings").doc("practiceAccess").set({[centreId]:next},{merge:true});
     logCentreUpdate("practice_toggled",centreId,{enabled:next});
+    PRAC_CENTRES=null;                     // so the student cards pick the change up at once
     loadPracticeAccess();
   }catch(e){ alert("Could not update: "+errMsg(e)); }
 }
@@ -8181,6 +8182,69 @@ async function doResetPassword(uid){
    password and every paper they have written stay where they are, and the same button
    switches them back on. */
 function studentIsOff(s){ return !!(s&&s.disabled); }
+
+/* ---- Practice tests, per centre and per student ----------------------------------------
+   A centre is switched on or off on the Students screen. A single student can then be set
+   to "on" or "off" of their own, which overrides their centre; left alone, they follow it. */
+let PRAC_CENTRES=null;
+async function practiceCentreMap(force){
+  if(PRAC_CENTRES&&!force) return PRAC_CENTRES;
+  try{ const d=await db.collection("settings").doc("practiceAccess").get();
+       PRAC_CENTRES=(d.exists&&d.data())||{}; }
+  catch(_){ PRAC_CENTRES={}; }
+  return PRAC_CENTRES;
+}
+function centrePracticeOn(map,centreId){ return !map || map[centreId]!==false; }
+// "on" and "off" are set for this one student; "centre" means they follow their centre
+function studentPracticeSetting(s){
+  if(!s||s.practice===undefined||s.practice===null) return "centre";
+  return s.practice?"on":"off";
+}
+function practiceAllowed(s,map){
+  const set=studentPracticeSetting(s);
+  if(set==="on") return true;
+  if(set==="off") return false;
+  return centrePracticeOn(map,s&&s.centreId);
+}
+function practiceWhere(s,map){
+  const set=studentPracticeSetting(s);
+  if(set!=="centre") return "set for this student";
+  return "from "+centreName(s&&s.centreId)+(centrePracticeOn(map,s&&s.centreId)?"":" \u2014 practice is off for the whole centre");
+}
+function practiceCell(s,map){
+  const on=practiceAllowed(s,map);
+  return (on?`<b style="color:#15643a">On</b>`:`<b style="color:var(--danger)">Off</b>`)
+    +` <span class="muted" style="font-size:12.5px">\u2014 ${esc(practiceWhere(s,map))}</span>`;
+}
+function practiceBtns(uid,s,map){
+  const set=studentPracticeSetting(s), on=practiceAllowed(s,map);
+  const main=on
+    ? `<button class="btn ghost sm danger" onclick="setStudentPractice('${uid}',false)">\u26d4 Practice off</button>`
+    : `<button class="btn ghost sm" onclick="setStudentPractice('${uid}',true)">\u2713 Practice on</button>`;
+  const back=set==="centre" ? ""
+    : ` <button class="btn ghost sm" onclick="setStudentPractice('${uid}',null)">Follow the centre</button>`;
+  return main+back;
+}
+/* state is true (on for this student), false (off for this student) or null (follow the centre) */
+async function setStudentPractice(uid,state){
+  let stu=null;
+  try{ const snap=await db.collection("users").doc(uid).get(); stu=snap.exists?snap.data():null; }
+  catch(e){ return alert("Could not read that student: "+errMsg(e)); }
+  if(!stu) return alert("That student is no longer in the list.");
+  try{
+    await db.collection("users").doc(uid).update({
+      practice: state===null?null:!!state,
+      practiceAt: state===null?null:firebase.firestore.FieldValue.serverTimestamp(),
+      practiceBy: state===null?null:((ME&&(ME.name||ME.email))||"")});
+    logCentreUpdate(state===null?"student_practice_follows_centre"
+      :(state?"student_practice_on":"student_practice_off"),stu.centreId,
+      {studentName:stu.name,loginId:stu.loginId||""});
+    const cached=(SS_STUDENTS||[]).find(x=>x.id===uid);
+    if(cached) cached.practice=state===null?null:!!state;
+    if(el("stuList")) loadStudents();
+    if(el("ssResult")&&cached) ssSelectStudent(uid);
+  }catch(e){ alert("Could not change this student: "+errMsg(e)); }
+}
 function disabledTag(s){ return studentIsOff(s)
   ? ` <span class="tag" style="background:#f3e2de;color:#822f22">⛔ Disabled</span>` : ""; }
 function disableBtn(uid,s,size){
@@ -8256,6 +8320,7 @@ async function ssSelectStudent(uid){
   const stu=SS_STUDENTS.find(s=>s.id===uid);
   if(!stu){ el("ssResult").innerHTML=errBox(new Error("Student not found.")); return; }
   try{
+    const pmap=await practiceCentreMap();
     let aq=db.collection("attempts").where("studentUid","==",uid);
     if(ME.role==="admin") aq=aq.where("centreId","==",ME.centreId);
     const snap=await aq.orderBy("submittedAt","desc").get();
@@ -8275,6 +8340,7 @@ async function ssSelectStudent(uid){
         ["Class",esc("Class "+(stu.class||"—"))],
         ["Course",esc(stu.stream||"—")],
         ["Centre",esc(centreName(stu.centreId))],
+        ["Practice tests",practiceCell(stu,pmap)],
         ["Last class test given",lastClass?fmtDate(lastClass):"Never"],
         ["Last practice test given",lastPractice?fmtDate(lastPractice):"Never"]
       ])}
@@ -8283,6 +8349,7 @@ async function ssSelectStudent(uid){
         <button class="btn ghost sm" onclick='openEditStudent("${uid}")'>✎ ${ME.role==="master"?"Name / class / course":"Edit name"}</button>
         <button class="btn ghost sm" onclick='openResetPassword("${uid}","${esc(stu.name)}")'>Reset password</button>
         <button class="btn gold sm" onclick='downloadReportCard("${uid}")'>⤓ Report card</button>
+        ${practiceBtns(uid,stu,pmap)}
         ${disableBtn(uid,stu)}
         <button class="btn ghost sm danger" onclick="delStudent('${uid}')">Delete student</button>
       </div></div>`;
@@ -9324,14 +9391,17 @@ async function pageStudentHome(){
 }
 async function pagePractice(){
   const myExams=examsForStream(ME.stream||"PCM");
-  let practiceOn=true;
-  try{ const doc=await db.collection("settings").doc("practiceAccess").get(); practiceOn=!doc.exists||doc.data()[ME.centreId]!==false; }catch(_){}
+  const pmap=await practiceCentreMap(true);
+  const practiceOn=practiceAllowed(ME,pmap);
+  const justMe=studentPracticeSetting(ME)==="off";
   if(!practiceOn){
     setView(`<h1 class="page-title">Practice</h1>
       <div class="card" style="text-align:center;padding:34px 22px">
         <div style="font-size:32px;margin-bottom:8px">🔒</div>
         <h3 style="margin-bottom:6px">Practice tests are currently off</h3>
-        <p class="muted">Your centre has turned off self-practice for now — check with ${esc(centreName(ME.centreId))} for when it will be back on. Any practice test you already scheduled is still available below.</p>
+        <p class="muted">${justMe
+          ? `Practice tests are not switched on for you. Please contact ${esc(centreName(ME.centreId))}.`
+          : `Your centre has turned off self-practice for now — check with ${esc(centreName(ME.centreId))} for when it will be back on.`} Any practice test you already scheduled is still available below.</p>
       </div>
       <div style="max-width:600px;margin-top:22px"><h3 class="serif" style="font-size:18px">Your scheduled practice</h3><div id="pSched" class="muted">Loading…</div></div>`);
     loadScheduledPractice();
