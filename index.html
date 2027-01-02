@@ -1124,6 +1124,7 @@ const STAFF_NAV=[
   {id:"results",label:"Results & report cards",ic:"⤓"},
   {id:"toppers",label:"Toppers",ic:"🏆"},
   {id:"invigilation",label:"Invigilation report",ic:"🛡"},
+  {id:"disqualified",label:"Disqualified papers",ic:"⛔"},
   {id:"absentees",label:"Absentees",ic:"📣"},
   {id:"sendmarks",label:"Send marks",ic:"✉"},
   {id:"centreupdates",label:"Centre updates",ic:"🕘"}
@@ -1133,6 +1134,7 @@ const ADMIN_NAV=[
   {id:"students",label:"Students",ic:"☺"},{id:"searchstudent",label:"Search Student",ic:"🔍"},
   {id:"results",label:"Results & report cards",ic:"⤓"},{id:"toppers",label:"Toppers",ic:"🏆"},
   {id:"invigilation",label:"Invigilation report",ic:"🛡"},
+  {id:"disqualified",label:"Disqualified papers",ic:"⛔"},
   {id:"absentees",label:"Absentees",ic:"📣"},{id:"sendmarks",label:"Send marks",ic:"✉"}
 ];
 /* "Send marks" is off for centre logins unless the head office switches it on for that centre. */
@@ -1155,7 +1157,7 @@ function buildNav(){
   if(ME.role!=="student") wrap.innerHTML=`<div class="navlabel">Manage</div>`;
   navFor().forEach(n=>{const a=document.createElement("a");a.id="nav-"+n.id;
     a.innerHTML=`<span style="width:18px;text-align:center">${n.ic}</span> ${n.label}`;a.onclick=()=>go(n.id);wrap.appendChild(a);});
-  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: practice, per centre or per student"; wrap.appendChild(v);
+  const v=document.createElement("div"); v.className="navlabel"; v.style.cssText="margin-top:22px;opacity:.55;font-size:10.5px"; v.textContent="Build: every thrown-out paper on one screen"; wrap.appendChild(v);
 }
 function go(page){
   const allowed=navFor().map(n=>n.id);
@@ -1164,7 +1166,7 @@ function go(page){
   document.querySelectorAll("nav.side a").forEach(a=>a.classList.remove("active"));
   el("nav-"+page)?.classList.add("active");
   ({dashboard:pageDashboard,tests:pageTests,drafts:pageDrafts,papers:pagePapers,questions:pageQuestions,qdb:()=>pageQuestionDatabase("file"),testqdb:()=>pageQuestionDatabase("test"),aiqdb:()=>pageQuestionDatabase("ai"),review:pageReview,oldtestpaper:pageOldTestPaper,proofread:pageProofread,answeraudit:pageAnswerAudit,dupfinder:pageDupFinder,students:pageStudents,
-    searchstudent:pageSearchStudent,results:pageResults,toppers:pageToppers,invigilation:pageInvigilation,absentees:pageAbsentees,sendmarks:pageSendMarks,centreupdates:pageCentreUpdates,syllabus:pageSyllabus,myhome:pageStudentHome,practice:pagePractice,pasttests:pagePastTests,history:pageHistory})[page]();
+    searchstudent:pageSearchStudent,results:pageResults,toppers:pageToppers,invigilation:pageInvigilation,disqualified:pageDisqualified,absentees:pageAbsentees,sendmarks:pageSendMarks,centreupdates:pageCentreUpdates,syllabus:pageSyllabus,myhome:pageStudentHome,practice:pagePractice,pasttests:pagePastTests,history:pageHistory})[page]();
 }
 
 /* ============================================================
@@ -9188,6 +9190,114 @@ async function loadInvigilation(){
 }
 const LOCK_ICON="🔒 ";
 /* The whole story of one paper: every question that was locked, why, and when. */
+/* ---- Disqualified papers: one screen with every one of them ---------------------------
+   The invigilation report shows everything that happened in every paper. This screen shows
+   only the papers the portal threw out, so a student waiting to sit it again is found at a
+   glance rather than hunted for test by test. */
+let DQ_ROWS=[];
+function pageDisqualified(){
+  setView(`<h1 class="page-title">Disqualified papers</h1>
+    <p class="page-sub">Papers the portal handed in by itself as malpractice \u2014 four warnings during the test. If that was not fair, wipe the paper here and the student can sit the test again from the beginning.</p>
+    <div class="card" style="max-width:680px">
+      <div class="grid cols-2">
+        <div><label>Class</label><select id="dqClass" onchange="dqRender()">
+          <option value="">All classes</option><option value="11">Class 11</option><option value="12">Class 12</option></select></div>
+        ${ME.role==="master"?`<div><label>Centre</label><select id="dqCentre" onchange="dqRender()">
+          <option value="">All centres</option>${CENTRES.map(c=>`<option value="${c.id}">${c.name}</option>`).join("")}</select></div>`:""}
+      </div>
+      <div class="row" style="margin-top:12px"><button class="btn" id="dqBtn" onclick="loadDisqualified()">\u21bb Refresh</button></div>
+      <div id="dqMsg" class="msg"></div>
+    </div>
+    <div id="dqResults" style="margin-top:18px" class="muted">Reading\u2026</div>`);
+  loadDisqualified();
+}
+async function loadDisqualified(){
+  if(!el("dqResults")) return;
+  setBtn("dqBtn",true,"Reading\u2026"); setMsg("dqMsg","","");
+  try{
+    /* one straight question to the database - only the papers that were thrown out, which
+       are a handful, so there is nothing here to slow down */
+    const snap=await db.collection("attempts").where("disqualified","==",true).get();
+    DQ_ROWS=snap.docs.map(d=>({id:d.id,...d.data()}))
+      .filter(a=>!a.isPractice)
+      .filter(a=>ME.role!=="admin"||!a.centreId||a.centreId===ME.centreId)
+      .sort((x,y)=>((y.submittedAt&&y.submittedAt.seconds)||0)-((x.submittedAt&&x.submittedAt.seconds)||0));
+    dqRender();
+  }catch(e){ el("dqResults").innerHTML=errBox(e); }
+  finally{ setBtn("dqBtn",false,"\u21bb Refresh"); }
+}
+function dqRender(){
+  if(!el("dqResults")) return;
+  const cls=val("dqClass"), centre=el("dqCentre")?val("dqCentre"):"";
+  const rows=DQ_ROWS.filter(a=>(!cls||String(a.studentClass||"")===cls)
+                            &&(!centre||a.centreId===centre));
+  if(!rows.length){
+    el("dqResults").innerHTML=`<div class="card">${emptyState("No disqualified papers",
+      DQ_ROWS.length?"None match the class or centre you picked.":
+      "Nothing has been thrown out for malpractice. Nothing to do here.")}</div>`;
+    return; }
+  el("dqResults").innerHTML=`<div class="card">
+    <p class="muted" style="margin:0 0 10px;font-size:13px">${rows.length} paper${rows.length===1?"":"s"} thrown out. Check what happened before you wipe one.</p>
+    ${tableHTML(["Student","Class","Centre","Paper","Thrown out","Warnings",""],
+      rows.map(a=>[
+        esc(a.studentName||"\u2014"),
+        esc(a.studentClass?"Class "+a.studentClass:"\u2014"),
+        esc(centreName(a.centreId)),
+        esc(a.testTitle||"\u2014"),
+        fmtDate(a.submittedAt),
+        `<b style="color:var(--danger)">${a.violations||4} of 3</b>`,
+        `<button class="btn ghost sm" onclick="invDetail('${a.id}')">What happened</button> `
+        +(canResetDq(a)?`<button class="btn gold sm" onclick="resetDisqualification('${a.id}')">\u21bb Sit it again</button>`:"")
+      ]))}</div>`;
+}
+
+/* ---- Letting a disqualified student sit the paper again -------------------------------
+   Four warnings auto-submit a paper as malpractice. Sometimes that is a phone that rang, a
+   call from home, a browser that reloaded itself. The head office and the centre head can
+   wipe that paper and the server's record of the sitting, so the test opens again from the
+   beginning. What happened is kept in Centre updates - the reset is recorded, not hidden. */
+function canResetDq(a){
+  if(!ME||!a||!a.disqualified) return false;
+  if(ME.role==="master") return true;
+  return ME.role==="admin" && (!a.centreId || a.centreId===ME.centreId);
+}
+function resetDqBtn(aid,a){
+  return canResetDq(a)
+    ? `<button class="btn gold" onclick="resetDisqualification('${aid}')">\u21bb Let them sit it again</button>`
+    : "";
+}
+async function resetDisqualification(aid){
+  let a=null;
+  try{ const d=await db.collection("attempts").doc(aid).get(); a=d.exists?d.data():null; }
+  catch(e){ return alert("Could not read that paper: "+errMsg(e)); }
+  if(!a) return alert("That paper is no longer in the database.");
+  if(!a.disqualified) return alert("That paper was not disqualified, so there is nothing to reset.");
+  if(!canResetDq(a)) return alert("That paper belongs to another centre.");
+  const who=a.studentName||"this student", what=a.testTitle||"this paper";
+  confirmModal(`Let ${who} sit "${what}" again?\n\n`
+    +`Their disqualified paper and its marks are removed, and the test opens again from the `
+    +`beginning with the full time. What happened stays in Centre updates. This cannot be undone.`,
+    async()=>{
+      try{
+        await db.collection("attempts").doc(aid).delete();
+      }catch(e){ return alert("Could not remove that paper: "+errMsg(e)); }
+      /* the server's record of the sitting goes too, or the test will still say
+         "you have already handed this paper in" */
+      let sitGone=true;
+      try{ await db.collection("sittings").doc(sittingId(a.testId,a.studentUid)).delete(); }
+      catch(e){ sitGone=false; console.warn("sitting not cleared",e); }
+      logCentreUpdate("disqualification_reset",a.centreId,
+        {studentName:a.studentName||"",testTitle:a.testTitle||"",testId:a.testId||"",
+         violations:a.violations||0});
+      closeModal();
+      alert(sitGone
+        ? `${who} can sit this paper again now. Ask them to close the test and open it afresh.`
+        : `${who}'s paper was removed, but the server's record of the sitting could not be `
+          +`cleared, so the test may still say it was handed in. Tell the head office.`);
+      if(el("ivResults")) loadInvigilation();
+      if(el("dqResults")) loadDisqualified();
+    },"Yes, let them sit it again");
+}
 async function invDetail(aid){
   modal(`<h2 style="font-size:19px">Reading the paper…</h2>`);
   try{
@@ -9218,7 +9328,8 @@ async function invDetail(aid){
       ${log.length?tableHTML(["Question","Why","When"],log.map(x=>[
           "Q"+(x.q||"?"),esc(why[x.why]||x.why||"—"),x.at?new Date(x.at).toLocaleTimeString():"—"]))
         :`<p class="muted">No question was locked during this paper.</p>`}
-      <div class="row end" style="margin-top:16px"><button class="btn" onclick="closeModal()">Close</button></div>`,true);
+      ${a.disqualified?`<p class="muted" style="margin:16px 0 0;font-size:12.5px">This paper was auto-submitted as malpractice. If that was not fair \u2014 a phone that rang, a browser that reloaded itself \u2014 you can wipe it and let them sit the paper again.</p>`:""}
+      <div class="row end" style="margin-top:16px;gap:8px">${resetDqBtn(aid,a)}<button class="btn" onclick="closeModal()">Close</button></div>`,true);
   }catch(e){ modal(`<h2>Couldn't read that paper</h2><p class="muted">${esc(errMsg(e))}</p>
     <div class="row end" style="margin-top:16px"><button class="btn" onclick="closeModal()">Close</button></div>`); }
 }
